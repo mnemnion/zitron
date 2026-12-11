@@ -13,11 +13,11 @@ pub const Conflict = struct {
 /// Find and print witnesses for every recorded conflict. The graph is shared
 /// across searches; each conflict's search and rendering storage is temporary.
 pub fn explain(zyt: *const Zitron, out: *Writer, dim_comments: bool) !void {
-    var arena = std.heap.ArenaAllocator.init(zyt.allocator);
+    var arena = ArenaAllocator.init(zyt.allocator);
     defer arena.deinit();
     const graph = try Graph.create(arena.allocator(), zyt.sorted, zyt.nterminal);
     for (zyt.conflicts.items, 1..) |conflict, number| {
-        var scratch = std.heap.ArenaAllocator.init(zyt.allocator);
+        var scratch = ArenaAllocator.init(zyt.allocator);
         defer scratch.deinit();
         const alloc = scratch.allocator();
         const choices = try graph.conflictItems(alloc, conflict);
@@ -46,7 +46,13 @@ const Comments = struct {
         // and single-column tree glyphs, not arbitrary terminal spellings.
         const column = std.unicode.utf8CountCodepoints(text[start..]) catch unreachable;
         comments.column = @max(comments.column, column);
-        try comments.positions.append(comments.allocator, .{ .offset = text.len, .column = column });
+        try comments.positions.append(
+            comments.allocator,
+            .{
+                .offset = text.len,
+                .column = column,
+            },
+        );
     }
 
     /// Emit the buffered tree with padded comments, optionally dimming only
@@ -57,7 +63,11 @@ const Comments = struct {
         for (comments.positions.items) |position| {
             try out.writeAll(text[cursor..position.offset]);
             try out.splatByteAll(' ', comments.column - position.column);
-            const end = position.offset + (std.mem.indexOfScalar(u8, text[position.offset..], '\n') orelse
+            const end = position.offset + (std.mem.indexOfScalar(
+                u8,
+                text[position.offset..],
+                '\n',
+            ) orelse
                 (text.len - position.offset));
             if (dim) try out.writeAll("\x1b[2m");
             try out.writeAll(text[position.offset..end]);
@@ -80,7 +90,8 @@ const SymbolEdge = struct {
 
     /// Compare symbols and endpoint states, allowing different items in that state.
     fn matches(edge: SymbolEdge, other: SymbolEdge, graph: *const Graph) bool {
-        return edge.symbol == other.symbol and graph.itemState(edge.item) == graph.itemState(other.item);
+        return edge.symbol == other.symbol and
+            graph.itemState(edge.item) == graph.itemState(other.item);
     }
 };
 
@@ -122,22 +133,31 @@ const LRItem = struct {
 const Graph = struct {
     nterminal: usize,
     items: []LRItem,
-    index: std.AutoHashMapUnmanaged(LRItemKey, u32),
+    index: AutoHashMapUnmanaged(LRItemKey, u32),
     roots: []const u32,
 
     /// Assign dense IDs to the states' Configs, then connect symbol transitions
     /// and nonterminal expansions. Requires states with FindLinks already applied.
     fn create(alloc: Allocator, states: []const *State, nterminal: usize) !Graph {
         var items: List(LRItem) = .empty;
-        var index: std.AutoHashMapUnmanaged(LRItemKey, u32) = .empty;
+        var index: AutoHashMapUnmanaged(LRItemKey, u32) = .empty;
         var roots: List(u32) = .empty;
         for (states) |state| {
             var current: ?*Config = state.cfp;
             while (current) |cf| : (current = cf.next) {
                 const id: u32 = @intCast(items.items.len);
-                try index.put(alloc, .{ .state = state, .rule = cf.rp, .dot = cf.dot }, id);
+                try index.put(
+                    alloc,
+                    .{
+                        .state = state,
+                        .rule = cf.rp,
+                        .dot = cf.dot,
+                    },
+                    id,
+                );
                 try items.append(alloc, .{ .config = cf });
-                if (state.statenum == 0 and cf.dot == 0 and cf.rp.lhsStart) try roots.append(alloc, id);
+                if (state.statenum == 0 and cf.dot == 0 and
+                    cf.rp.lhsStart) try roots.append(alloc, id);
             }
         }
         for (items.items, 0..) |*item, i| {
@@ -147,11 +167,26 @@ const Graph = struct {
             var link = cf.fplp;
             while (link) |p| : (link = p.next) {
                 if (p.cfp.rp != cf.rp or p.cfp.dot != cf.dot + 1) continue;
-                const dest = index.get(.{ .state = p.cfp.stp.?, .rule = cf.rp, .dot = cf.dot + 1 }).?;
-                const symbols = if (symbol.type == .multiterminal) symbol.subsym else &[_]*Symbol{symbol};
+                const dest = index.get(
+                    .{
+                        .state = p.cfp.stp.?,
+                        .rule = cf.rp,
+                        .dot = cf.dot + 1,
+                    },
+                ).?;
+                const symbols = if (symbol.type == .multiterminal)
+                    symbol.subsym
+                else
+                    &[_]*Symbol{symbol};
                 for (symbols) |sp| {
                     try item.next.append(alloc, .{ .item = dest, .symbol = sp });
-                    try items.items[dest].prev.append(alloc, .{ .item = @intCast(i), .symbol = sp });
+                    try items.items[dest].prev.append(
+                        alloc,
+                        .{
+                            .item = @intCast(i),
+                            .symbol = sp,
+                        },
+                    );
                 }
             }
             if (symbol.type != .nonterminal) continue;
@@ -162,7 +197,12 @@ const Graph = struct {
                 try items.items[child].parents.append(alloc, @intCast(i));
             }
         }
-        return .{ .nterminal = nterminal, .items = items.items, .index = index, .roots = roots.items };
+        return .{
+            .nterminal = nterminal,
+            .items = items.items,
+            .index = index,
+            .roots = roots.items,
+        };
     }
 
     /// Look up the existing parser configuration represented by an item ID.
@@ -177,18 +217,34 @@ const Graph = struct {
 
     /// Find the item IDs witnessing each action. A reduction has one completed
     /// item; several productions can explain a shift to the same destination.
-    fn conflictItems(graph: *const Graph, alloc: Allocator, conflict: Conflict) ![2][]const u32 {
+    fn conflictItems(
+        graph: *const Graph,
+        alloc: Allocator,
+        conflict: Conflict,
+    ) ![2][]const u32 {
         var choices: [2]List(u32) = .{ .empty, .empty };
         for (0..2) |side| {
             if (conflict.rules[side]) |rp| {
                 try choices[side].append(
                     alloc,
-                    graph.index.get(.{ .state = conflict.state, .rule = rp, .dot = @intCast(rp.rhs.len) }).?,
+                    graph.index.get(
+                        .{
+                            .state = conflict.state,
+                            .rule = rp,
+                            .dot = @intCast(rp.rhs.len),
+                        },
+                    ).?,
                 );
             } else {
                 var cf: ?*Config = conflict.state.cfp;
                 while (cf) |item| : (cf = item.next) {
-                    const id = graph.index.get(.{ .state = conflict.state, .rule = item.rp, .dot = item.dot }).?;
+                    const id = graph.index.get(
+                        .{
+                            .state = conflict.state,
+                            .rule = item.rp,
+                            .dot = item.dot,
+                        },
+                    ).?;
                     for (graph.items[id].next.items) |edge| {
                         if (edge.symbol == conflict.token and
                             graph.itemState(edge.item) == conflict.shifts[side])
@@ -217,7 +273,7 @@ const Graph = struct {
         // A scalar lookahead is sufficient here: FIRST and propagation distribute
         // over union. Visiting (item, terminal) avoids exponential set combinations.
         var queue: List(PathNode) = .empty;
-        var seen: std.AutoHashMapUnmanaged(PathKey, void) = .empty;
+        var seen: AutoHashMapUnmanaged(PathKey, void) = .empty;
         for (graph.roots) |root| try addPath(
             alloc,
             &queue,
@@ -251,17 +307,28 @@ const Graph = struct {
                     .key = .{
                         .item = edge.item,
                         .lookahead = node.key.lookahead,
-                        .position = if (prefix_edges != null) node.key.position + 1 else 0,
+                        .position = if (prefix_edges != null)
+                            node.key.position + 1
+                        else
+                            0,
                     },
                     .parent = head,
                     .symbol = edge.symbol,
                 });
             }
             if (item.children.items.len != 0) {
-                const lookaheads = try graph.follow(alloc, item.config, node.key.lookahead);
+                const lookaheads = try graph.follow(
+                    alloc,
+                    item.config,
+                    node.key.lookahead,
+                );
                 for (item.children.items) |child| for (lookaheads, 0..) |allowed, token| {
                     if (allowed) try addPath(alloc, &queue, &seen, .{
-                        .key = .{ .item = child, .lookahead = @intCast(token), .position = node.key.position },
+                        .key = .{
+                            .item = child,
+                            .lookahead = @intCast(token),
+                            .position = node.key.position,
+                        },
                         .parent = head,
                     });
                 };
@@ -273,7 +340,12 @@ const Graph = struct {
     /// Compute FIRST of the suffix after the nonterminal at the dot, including
     /// the inherited lookahead when that suffix is nullable. These are the
     /// lookaheads available when entering the nonterminal's productions.
-    fn follow(graph: *const Graph, alloc: Allocator, cf: *Config, inherited: u32) ![]bool {
+    fn follow(
+        graph: *const Graph,
+        alloc: Allocator,
+        cf: *Config,
+        inherited: u32,
+    ) ![]bool {
         const result = try alloc.alloc(bool, graph.nterminal);
         @memset(result, false);
         for (cf.rp.rhs[cf.dot + 1 ..]) |sp| {
@@ -304,7 +376,11 @@ const Graph = struct {
 
     /// Reconstruct a derivation around a path's final item, placing the conflict
     /// marker at its dot. Unexpanded symbols remain leaves for later completion.
-    fn pathTree(graph: *const Graph, alloc: Allocator, nodes: []const PathNode) !*DerivationTree {
+    fn pathTree(
+        graph: *const Graph,
+        alloc: Allocator,
+        nodes: []const PathNode,
+    ) !*DerivationTree {
         const last = nodes[nodes.len - 1];
         var tree = try itemTree(alloc, graph.config(last.key.item), true);
         var i = nodes.len - 1;
@@ -364,12 +440,17 @@ fn findCounterexample(
     conflict: Conflict,
     choices: [2][]const u32,
 ) !Counterexample {
-    if (choices[0].len == 0 or choices[1].len == 0) return .{ .evidence = .missing_items };
+    if (choices[0].len == 0 or choices[1].len == 0) return .{
+        .evidence = .missing_items,
+    };
     const reduce_side: usize = if (conflict.rules[1] != null) 1 else 0;
     const first = try graph.path(
         alloc,
         choices[reduce_side],
-        if (conflict.rules[reduce_side] != null) conflict.token.index else null,
+        if (conflict.rules[reduce_side] != null)
+            conflict.token.index
+        else
+            null,
         null,
     );
     const preferred_states = try alloc.alloc(bool, zyt.nstate);
@@ -384,11 +465,23 @@ fn findCounterexample(
         try search.seed(a, b);
     };
     if (try search.run()) |trees| {
-        if (!try checkTrees(alloc, trees, conflict.token)) return error.InvalidCounterexample;
+        if (!try checkTrees(
+            alloc,
+            trees,
+            conflict.token,
+        )) return error.InvalidCounterexample;
         return .{ .evidence = .{ .unifying = trees } };
     }
     return .{
-        .evidence = try findPathExamples(alloc, graph, zyt, conflict, choices, first, reduce_side),
+        .evidence = try findPathExamples(
+            alloc,
+            graph,
+            zyt,
+            conflict,
+            choices,
+            first,
+            reduce_side,
+        ),
         .fallback_reason = if (search.limited) .limit else .exhausted,
     };
 }
@@ -406,10 +499,18 @@ fn findPathExamples(
 ) !Evidence {
     const nodes = first orelse return .no_reduce_path;
     const other = 1 - reduce_side;
-    const lookahead = if (conflict.rules[other] != null) conflict.token.index else null;
+    const lookahead = if (conflict.rules[other] != null)
+        conflict.token.index
+    else
+        null;
     const prefix_edges = try Graph.prefix(alloc, nodes);
     const matching = try graph.path(alloc, choices[other], lookahead, prefix_edges);
-    const second = matching orelse (try graph.path(alloc, choices[other], lookahead, null)) orelse return .no_other_path;
+    const second = matching orelse (try graph.path(
+        alloc,
+        choices[other],
+        lookahead,
+        null,
+    )) orelse return .no_other_path;
     var trees: [2]*DerivationTree = undefined;
     trees[reduce_side] = try graph.pathTree(alloc, nodes);
     trees[other] = try graph.pathTree(alloc, second);
@@ -420,7 +521,9 @@ fn findPathExamples(
         try completion.finish(tree, &after, &found);
     }
     if (try checkTrees(alloc, trees, conflict.token)) return .{ .unifying_paths = trees };
-    return if (matching != null) .{ .common_prefix = trees } else .{ .separate_contexts = trees };
+    return if (matching != null) .{ .common_prefix = trees } else .{
+        .separate_contexts = trees,
+    };
 }
 
 /// Print the conflict header and the source productions witnessing each action.
@@ -438,7 +541,14 @@ fn printConflict(
         "reduce/reduce"
     else
         "shift/reduce";
-    try out.print("\nConflict {d}: {s} in state {d} on ", .{ number, kind, conflict.state.statenum });
+    try out.print(
+        "\nConflict {d}: {s} in state {d} on ",
+        .{
+            number,
+            kind,
+            conflict.state.statenum,
+        },
+    );
     try printSymbol(out, conflict.token);
     try out.writeByte('\n');
     for (choices, 0..) |items, side| for (items) |id| {
@@ -467,14 +577,22 @@ fn printCounterexample(
     dim_comments: bool,
 ) !void {
     if (result.fallback_reason) |reason| {
-        try out.print("  {s}; showing lookahead-sensitive examples.\n", .{
-            if (reason == .limit) "Search limit reached" else "No unifying counterexample found",
-        });
+        try out.print(
+            "  {s}; showing lookahead-sensitive examples.\n",
+            .{
+                if (reason == .limit)
+                    "Search limit reached"
+                else
+                    "No unifying counterexample found",
+            },
+        );
     }
     switch (result.evidence) {
         .missing_items => try out.writeAll("  No item witness available.\n"),
         .no_reduce_path => try out.writeAll("  No reachable lookahead-sensitive path.\n"),
-        .no_other_path => try out.writeAll("  No reachable path for the competing action.\n"),
+        .no_other_path => try out.writeAll(
+            "  No reachable path for the competing action.\n",
+        ),
         .unifying, .unifying_paths => |trees| {
             try out.writeAll(if (result.evidence == .unifying)
                 "  Unifying counterexample: "
@@ -490,7 +608,12 @@ fn printCounterexample(
             else
                 "  Separate contexts reaching the same LALR state:\n");
             for (trees, 0..) |tree, side| {
-                try out.print("    {s}: ", .{if (conflict.rules[side] == null) "shift " else "reduce"});
+                try out.print(
+                    "    {s}: ",
+                    .{
+                        if (conflict.rules[side] == null) "shift " else "reduce",
+                    },
+                );
                 try tree.printLeaves(out);
                 try out.writeByte('\n');
             }
@@ -504,7 +627,7 @@ fn printCounterexample(
 fn addPath(
     alloc: Allocator,
     queue: *List(PathNode),
-    seen: *std.AutoHashMapUnmanaged(PathKey, void),
+    seen: *AutoHashMapUnmanaged(PathKey, void),
     node: PathNode,
 ) !void {
     const entry = try seen.getOrPut(alloc, node.key);
@@ -527,7 +650,11 @@ const DerivationTree = struct {
     }
 
     /// Append leaves recursively; expanded empty productions contribute nothing.
-    fn collect(tree: *const DerivationTree, alloc: Allocator, result: *List(?*Symbol)) OOM!void {
+    fn collect(
+        tree: *const DerivationTree,
+        alloc: Allocator,
+        result: *List(?*Symbol),
+    ) OOM!void {
         if (tree.rule != null) {
             for (tree.children) |child| try child.collect(alloc, result);
         } else try result.append(alloc, tree.symbol);
@@ -545,7 +672,11 @@ const DerivationTree = struct {
             const expected = rp.rhs[i];
             if (expected != sp and
                 (expected.type != .multiterminal or
-                    std.mem.indexOfScalar(*Symbol, expected.subsym, sp) == null)) return false;
+                    std.mem.indexOfScalar(
+                        *Symbol,
+                        expected.subsym,
+                        sp,
+                    ) == null)) return false;
             i += 1;
         }
         return i == rp.rhs.len;
@@ -583,14 +714,20 @@ const DerivationTree = struct {
             if (rp.rhs.len == 0) try out.writeByte(' ');
             try out.writeAll(".\n");
             if (rp.rhs.len == 0) {
-                const empty_indent: Indent = .{ .parent = indent, .last = tree.children.len == 0 };
+                const empty_indent: Indent = .{
+                    .parent = indent,
+                    .last = tree.children.len == 0,
+                };
                 try printTreePrefix(out, &empty_indent);
                 try out.writeAll("ε  ");
                 try comments.mark();
                 try out.writeAll("// empty: consumes no input\n");
             }
             for (tree.children, 0..) |child, i| {
-                const child_indent: Indent = .{ .parent = indent, .last = i + 1 == tree.children.len };
+                const child_indent: Indent = .{
+                    .parent = indent,
+                    .last = i + 1 == tree.children.len,
+                };
                 try child.print(out, &child_indent, action, token, comments);
             }
         } else if (tree.symbol) |sp| {
@@ -646,7 +783,10 @@ fn branch(alloc: Allocator, rule: *Rule, children: []*DerivationTree) !*Derivati
 /// Expand an item's production into opaque RHS leaves, optionally inserting a
 /// conflict marker at the dot, including for an empty production.
 fn itemTree(alloc: Allocator, cf: *Config, marked: bool) !*DerivationTree {
-    const children = try alloc.alloc(*DerivationTree, cf.rp.rhs.len + @intFromBool(marked));
+    const children = try alloc.alloc(
+        *DerivationTree,
+        cf.rp.rhs.len + @intFromBool(marked),
+    );
     var n: usize = 0;
     for (0..cf.rp.rhs.len + 1) |i| {
         if (marked and cf.dot == i) {
@@ -700,8 +840,14 @@ fn printDerivations(
     for (trees, 0..) |tree, side| {
         const action = if (conflict.rules[side] == null) "shift" else "reduce";
         try out.writeAll("\n  ");
-        if (same_action) try out.writeAll(if (side == 0) "First " else "Second ");
-        const label = if (same_action) action else if (conflict.rules[side] == null) "Shift" else "Reduce";
+        if (same_action) try out.writeAll(if (side == 0)
+            "First "
+        else
+            "Second ");
+        const label = if (same_action) action else if (conflict.rules[side] == null)
+            "Shift"
+        else
+            "Reduce";
         try out.print("{s} derivation:\n", .{label});
         var report: std.Io.Writer.Allocating = .init(alloc);
         defer report.deinit();
@@ -766,7 +912,11 @@ const LookaheadCompletion = struct {
                 for (rp.rhs, 0..) |sp, i| {
                     const child_cost = switch (sp.type) {
                         .terminal => if (sp == token) @as(usize, 0) else INF,
-                        .multiterminal => if (std.mem.indexOfScalar(*Symbol, sp.subsym, token) != null)
+                        .multiterminal => if (std.mem.indexOfScalar(
+                            *Symbol,
+                            sp.subsym,
+                            token,
+                        ) != null)
                             @as(usize, 0)
                         else
                             INF,
@@ -798,7 +948,10 @@ const LookaheadCompletion = struct {
     }
 
     /// Build an empty derivation for a symbol known to have a nullable choice.
-    fn emptyTree(completion: *const LookaheadCompletion, sp: *Symbol) OOM!*DerivationTree {
+    fn emptyTree(
+        completion: *const LookaheadCompletion,
+        sp: *Symbol,
+    ) OOM!*DerivationTree {
         const rp = completion.nullable[sp.index].?;
         const children = try completion.alloc.alloc(*DerivationTree, rp.rhs.len);
         for (rp.rhs, children) |child, *tree| tree.* = try completion.emptyTree(child);
@@ -807,7 +960,10 @@ const LookaheadCompletion = struct {
 
     /// Expose the requested terminal, expanding any preceding nullable symbols
     /// and leaving the suffix opaque. Requires a known token-leading choice.
-    fn leadingTree(completion: *const LookaheadCompletion, sp: *Symbol) OOM!*DerivationTree {
+    fn leadingTree(
+        completion: *const LookaheadCompletion,
+        sp: *Symbol,
+    ) OOM!*DerivationTree {
         if (sp.type != .nonterminal) return leaf(completion.alloc, completion.token);
         const rp = completion.leading[sp.index].?;
         const pos = completion.positions[sp.index];
@@ -844,7 +1000,9 @@ const LookaheadCompletion = struct {
             {
                 tree.* = (try completion.leadingTree(sp)).*;
                 found.* = true;
-            } else if (sp.type == .nonterminal and completion.nullable[sp.index] != null) {
+            } else if (sp.type == .nonterminal and
+                completion.nullable[sp.index] != null)
+            {
                 tree.* = (try completion.emptyTree(sp)).*;
             }
         } else after.* = true;
@@ -880,7 +1038,11 @@ const DerivationStack = struct {
     }
 
     /// Copy this stack with a symbol transition and its corresponding leaf appended.
-    fn advance(stack: *const DerivationStack, alloc: Allocator, edge: SymbolEdge) !DerivationStack {
+    fn advance(
+        stack: *const DerivationStack,
+        alloc: Allocator,
+        edge: SymbolEdge,
+    ) !DerivationStack {
         const tree = try leaf(alloc, edge.symbol);
         return .{
             .items = try append(u32, alloc, stack.items, edge.item),
@@ -889,7 +1051,11 @@ const DerivationStack = struct {
     }
 
     /// Copy this stack with a predecessor symbol and its leaf prepended.
-    fn precede(stack: *const DerivationStack, alloc: Allocator, edge: SymbolEdge) !DerivationStack {
+    fn precede(
+        stack: *const DerivationStack,
+        alloc: Allocator,
+        edge: SymbolEdge,
+    ) !DerivationStack {
         const tree = try leaf(alloc, edge.symbol);
         return .{
             .items = try prepend(u32, alloc, stack.items, edge.item),
@@ -925,8 +1091,8 @@ const Search = struct {
     alloc: Allocator,
     graph: *const Graph,
     token: *Symbol,
-    queue: std.PriorityQueue(SearchPair, void, order),
-    seen: std.StringHashMapUnmanaged(void) = .empty,
+    queue: PriorityQueue(SearchPair, void, order),
+    seen: StringHashMapUnmanaged(void) = .empty,
     serial: usize = 0,
     limited: bool = false,
     preferred_states: []const bool = &.{},
@@ -940,9 +1106,12 @@ const Search = struct {
     }
 
     /// Prefer lower heuristic cost, preserving insertion order when costs tie.
-    fn order(_: void, a: SearchPair, b: SearchPair) std.math.Order {
+    fn order(_: void, a: SearchPair, b: SearchPair) Order {
         const priority = std.math.order(a.cost, b.cost);
-        return if (priority == .eq) std.math.order(a.serial, b.serial) else priority;
+        return if (priority == .eq)
+            std.math.order(a.serial, b.serial)
+        else
+            priority;
     }
 
     /// Start at two competing items with a marker on each side and only the
@@ -955,7 +1124,12 @@ const Search = struct {
         for ([_]u32{ a, b }, 0..) |id, side| {
             pair.stacks[side] = .{
                 .items = try search.alloc.dupe(u32, &.{id}),
-                .trees = try search.alloc.dupe(*DerivationTree, &.{try leaf(search.alloc, null)}),
+                .trees = try search.alloc.dupe(
+                    *DerivationTree,
+                    &.{
+                        try leaf(search.alloc, null),
+                    },
+                ),
             };
         }
         try search.add(pair);
@@ -1025,7 +1199,12 @@ const Search = struct {
                 } else if (!complete[1 - side]) {
                     for (top[side].children.items) |child| {
                         var next = pair;
-                        next.stacks[side].items = try append(u32, search.alloc, pair.stacks[side].items, child);
+                        next.stacks[side].items = try append(
+                            u32,
+                            search.alloc,
+                            pair.stacks[side].items,
+                            child,
+                        );
                         next.cost += 10;
                         try search.add(next);
                     }
@@ -1065,8 +1244,18 @@ const Search = struct {
             var next = pair;
             next.pending = pending;
             next.stacks[side] = .{
-                .items = try append(u32, search.alloc, stack.items[0 .. parent_pos + 1], edge.item),
-                .trees = try append(*DerivationTree, search.alloc, stack.trees[0..begin], tree),
+                .items = try append(
+                    u32,
+                    search.alloc,
+                    stack.items[0 .. parent_pos + 1],
+                    edge.item,
+                ),
+                .trees = try append(
+                    *DerivationTree,
+                    search.alloc,
+                    stack.trees[0..begin],
+                    tree,
+                ),
             };
             next.cost += 1;
             try search.add(next);
@@ -1083,7 +1272,12 @@ const Search = struct {
             for (first.parents.items) |parent| {
                 if (!suffixAllows(search.graph.config(parent), pair.pending)) continue;
                 var next = pair;
-                next.stacks[side].items = try prepend(u32, search.alloc, stack.items, parent);
+                next.stacks[side].items = try prepend(
+                    u32,
+                    search.alloc,
+                    stack.items,
+                    parent,
+                );
                 next.cost += 10;
                 try search.add(next);
             }
@@ -1095,7 +1289,12 @@ const Search = struct {
         if (other_first.config.dot == 0) {
             for (other_first.parents.items) |parent| {
                 var next = pair;
-                next.stacks[other].items = try prepend(u32, search.alloc, other_stack.items, parent);
+                next.stacks[other].items = try prepend(
+                    u32,
+                    search.alloc,
+                    other_stack.items,
+                    parent,
+                );
                 next.cost += 10;
                 try search.add(next);
             }
@@ -1129,12 +1328,15 @@ const Search = struct {
                     return false;
                 },
                 .nonterminal => {
-                    for (sp.firstset[0..pending.len], pending) |starts, allowed| if (starts and allowed) return true;
+                    for (sp.firstset[0..pending.len], pending) |starts, allowed| {
+                        if (starts and allowed) return true;
+                    }
                     if (!sp.lambda) return false;
                 },
             }
         }
-        for (cf.fws[0..pending.len], pending) |follows, allowed| if (follows and allowed) return true;
+        for (cf.fws[0..pending.len], pending) |follows, allowed| if (follows and
+            allowed) return true;
         return false;
     }
 
@@ -1206,3 +1408,9 @@ const Config = z.Config;
 const State = z.State;
 const Symbol = z.Symbol;
 const Rule = z.Rule;
+
+const ArenaAllocator = std.heap.ArenaAllocator;
+const AutoHashMapUnmanaged = std.AutoHashMapUnmanaged;
+const PriorityQueue = std.PriorityQueue;
+const StringHashMapUnmanaged = std.StringHashMapUnmanaged;
+const Order = std.math.Order;

@@ -162,6 +162,7 @@ const MAXRHS = if (builtin.is_test) 5 else 1000;
 //|   as "dbl" below, but these are easy to refactor after the fact,
 //|   and it's easier to use the same literal terms as the source code.
 
+/// Command-line option value kinds.
 const OptionType = enum(u8) {
     flag = 1,
     int,
@@ -177,6 +178,7 @@ const OptionType = enum(u8) {
 // keywords which C lacks.  I will de-Magyar the code at some later
 // point.
 
+/// Command-line flag metadata and destination.
 const S_Options = struct {
     type: OptionType,
     label: []const u8,
@@ -191,12 +193,14 @@ const S_Options = struct {
 
 //| [241-430] Fundamental data types
 
+/// Terminal and nonterminal symbol categories.
 const SymbolType = enum {
     terminal,
     nonterminal,
     multiterminal,
 };
 
+/// Operator precedence associativity.
 const E_Assoc = enum {
     left,
     right,
@@ -275,6 +279,7 @@ const Symbol = struct {
         break :start starter;
     };
 
+    /// Allocate and initialize a new instance.
     pub fn create(allocator: Allocator, name: []const u8) !*Symbol {
         const sp = try allocator.create(Symbol);
         errdefer allocator.destroy(sp);
@@ -297,6 +302,7 @@ const Symbol = struct {
         return sp;
     }
 
+    /// Release the value and its owned storage.
     pub fn destroy(sp: *Symbol, allocator: Allocator) void {
         allocator.free(sp.firstset);
         allocator.free(sp.destructor);
@@ -352,12 +358,14 @@ const Rule = struct {
 
     pub const empty = std.mem.zeroInit(Rule, .{ .lhs = undefined });
 
+    /// Allocate and initialize a new instance.
     pub fn create(allocator: Allocator) !*Rule {
         const rp = try allocator.create(Rule);
         rp.* = .empty;
         return rp;
     }
 
+    /// Release the value and its owned storage.
     pub fn destroy(rp: *Rule, allocator: Allocator) void {
         allocator.free(rp.rhs);
         allocator.free(rp.rhsalias);
@@ -365,6 +373,7 @@ const Rule = struct {
     }
 };
 
+/// Configuration work-list membership.
 const ConfigStatus = enum {
     complete,
     incomplete,
@@ -376,6 +385,7 @@ const ConfigStatus = enum {
 // symbols which are allowed to immediately follow the end of the rule.
 // Every configuration is recorded as an instance of the following:
 
+/// An LR item and its lookahead propagation links.
 const Config = struct {
     /// The rule upon which the configuration is based
     rp: *Rule,
@@ -409,6 +419,7 @@ const Config = struct {
     };
 };
 
+/// Parser table action kinds.
 const E_Action = enum(u4) {
     shift,
     accept,
@@ -461,6 +472,7 @@ const Action = struct {
     /// The look-ahead symbol
     sp: *Symbol = undefined,
     type: E_Action = ._not_initialized,
+    /// Payload for the selected parser action.
     x: union {
         stp: *State,
         rp: ?*Rule,
@@ -473,6 +485,7 @@ const Action = struct {
     age: usize,
 
     // [490]
+    /// Construct a value from the supplied components.
     pub fn new() !*Action {
         const act = try action_allocator.create(cf_ls.allocator);
         act.* = .{ .age = action_age };
@@ -486,6 +499,7 @@ const Action = struct {
     //| I'm out of budget to make on-the-fly changes as I get to the hairiest part
     //| of the original.
 
+    /// Add a shift action targeting the supplied state.
     pub fn addState(app: *?*Action, e_type: E_Action, sp: *Symbol, stp: *State) !void {
         const newaction = try Action.new();
         newaction.next = app.*;
@@ -496,6 +510,7 @@ const Action = struct {
         newaction.x = .{ .stp = stp };
     }
 
+    /// Add a reduction action for the supplied rule.
     pub fn addRule(app: *?*Action, e_type: E_Action, sp: *Symbol, rp: ?*Rule) !void {
         const newaction = try Action.new();
         newaction.next = app.*;
@@ -517,7 +532,13 @@ const Action = struct {
         if (@backingInt(ap1.type) > @backingInt(ap2.type)) return false;
         // ap2.x will cast identically because they have the same type:
         if (ap1.type == .reduce or ap1.type == .shiftreduce) {
-            if (p_debug) dprint("ap1.type {s} ap2.type {s}\n", .{ @tagName(ap1.type), @tagName(ap2.type) });
+            if (p_debug) dprint(
+                "ap1.type {s} ap2.type {s}\n",
+                .{
+                    @tagName(ap1.type),
+                    @tagName(ap2.type),
+                },
+            );
             if (ap1.x.rp.?.index < ap2.x.rp.?.index) return true;
             if (ap1.x.rp.?.index > ap2.x.rp.?.index) return false;
         }
@@ -570,6 +591,7 @@ const State = struct {
     };
 
     // [541]
+    /// Link an action into the sorted action list.
     pub fn addAction(st: *State, sym: *Symbol, act_u: ActUnion) void {
         var newaction = Action.new();
         newaction.next = st.ap;
@@ -580,7 +602,9 @@ const State = struct {
     }
 };
 
+/// Hashing and equality for LR state keys.
 const StateContext = struct {
+    /// Compute the hash used for lookup.
     pub fn hash(_: StateContext, cfp: *Config) u32 {
         var h: u32 = 0;
         var next_cfg: ?*Config = cfp;
@@ -591,6 +615,7 @@ const StateContext = struct {
         return h;
     }
 
+    /// Compare values for lookup equality.
     pub fn eql(_: StateContext, a_cfg: *Config, b_cfg: *Config, _: usize) bool {
         var rc: i32 = 0;
         var a: ?*Config = a_cfg;
@@ -613,6 +638,7 @@ const StateContext = struct {
 
 //| [5681] State map stuff.
 
+/// Interned LR states indexed by their basis configurations.
 const StateSafe = struct {
     allocator: Allocator,
     safe: ArrayHashMap(*Config, *State, StateContext, true),
@@ -651,7 +677,14 @@ fn State_find(bp: *Config) ?*State {
 
 fn State_insert(data: *State, key: *Config) !bool {
     dbgassert(is_state_map);
-    if (p_statefind) dprint("Inserting {s}:{d}-{d}\n", .{ key.rp.lhs.name, key.rp.index, key.dot });
+    if (p_statefind) dprint(
+        "Inserting {s}:{d}-{d}\n",
+        .{
+            key.rp.lhs.name,
+            key.rp.index,
+            key.dot,
+        },
+    );
     if (state_map.safe.getKey(key)) |_| return false;
     if (p_statefind) dprint("  Inserted\n", .{});
     try state_map.safe.put(state_map.allocator, key, data);
@@ -740,7 +773,10 @@ fn assign_outname(lemp: *Lemon, suffix: []const u8, escape: bool) OOM!void {
         if (lemp.quoted_outname.len > 0) lemp.allocator.free(lemp.quoted_outname);
     }
     lemp.outname = try file_makename(lemp, suffix);
-    if (escape) lemp.quoted_outname = esc_filename(lemp.allocator, lemp.outname) catch return error.OutOfMemory;
+    if (escape) lemp.quoted_outname = esc_filename(
+        lemp.allocator,
+        lemp.outname,
+    ) catch return error.OutOfMemory;
 }
 
 fn file_makename(lemp: *Lemon, suffix: []const u8) OOM![]const u8 {
@@ -770,7 +806,12 @@ fn file_makename(lemp: *Lemon, suffix: []const u8) OOM![]const u8 {
 /// Open a file with a name based on the name of the input file,
 /// but with a different (specified) suffix, and return a pointer
 /// to the stream.
-fn file_open(lemp: *Lemon, suffix: []const u8, escape: bool, mode: std.Io.Dir.CreateFileOptions) OOM!?File {
+fn file_open(
+    lemp: *Lemon,
+    suffix: []const u8,
+    escape: bool,
+    mode: std.Io.Dir.CreateFileOptions,
+) OOM!?File {
     try assign_outname(lemp, suffix, escape);
     const fh = std.Io.Dir.cwd().createFile(lemp.io, lemp.outname, mode) catch |err| {
         lemp.errorcnt += 1;
@@ -788,7 +829,13 @@ fn file_open(lemp: *Lemon, suffix: []const u8, escape: bool, mode: std.Io.Dir.Cr
                 return null;
             },
             else => |e| {
-                logger.err("file open error: unexpected error {s} opening '{s}'", .{ @errorName(e), lemp.outname });
+                logger.err(
+                    "file open error: unexpected error {s} opening '{s}'",
+                    .{
+                        @errorName(e),
+                        lemp.outname,
+                    },
+                );
                 return null;
             },
         }
@@ -824,7 +871,10 @@ fn Reprint(lemp: *Lemon) !void {
     var stdout_buffer: [1024]u8 = undefined;
     var stdout_writer = std.Io.File.stdout().writer(lemp.io, &stdout_buffer);
     const out = &stdout_writer.interface;
-    try out.print("// Reprint of input file {s}.\n// Symbols:\n", .{lemp.quoted_filename});
+    try out.print(
+        "// Reprint of input file {s}.\n// Symbols:\n",
+        .{lemp.quoted_filename},
+    );
     var maxlen: usize = 10;
     for (lemp.symbols[0..lemp.nsymbol]) |sp| {
         const len = sp.name.len;
@@ -930,26 +980,35 @@ fn PrintAction(
             });
         },
         .rrconflict, .srconflict => {
-            try writer.print("{[name]s: >[width]} reduce       {[st]d: <7} ** Parsing conflict **", .{
-                .name = ap.sp.name,
-                .width = indent,
-                .st = ap.x.rp.?.iRule,
-            });
+            try writer.print(
+                "{[name]s: >[width]} reduce       {[st]d: <7} ** Parsing conflict **",
+                .{
+                    .name = ap.sp.name,
+                    .width = indent,
+                    .st = ap.x.rp.?.iRule,
+                },
+            );
         },
         .ssconflict => {
-            try writer.print("{[name]s: >[width]} shift        {[st]d: <7} ** Parsing conflict **", .{
-                .name = ap.sp.name,
-                .width = indent,
-                .st = ap.x.stp.statenum,
-            });
-        },
-        .sh_resolved => {
-            if (showPrecendenceConflict) {
-                try writer.print("{[name]s: >[width]} shift        {[st]d: <7} -- dropped by precedence", .{
+            try writer.print(
+                "{[name]s: >[width]} shift        {[st]d: <7} ** Parsing conflict **",
+                .{
                     .name = ap.sp.name,
                     .width = indent,
                     .st = ap.x.stp.statenum,
-                });
+                },
+            );
+        },
+        .sh_resolved => {
+            if (showPrecendenceConflict) {
+                try writer.print(
+                    "{[name]s: >[width]} shift        {[st]d: <7} -- dropped by precedence",
+                    .{
+                        .name = ap.sp.name,
+                        .width = indent,
+                        .st = ap.x.stp.statenum,
+                    },
+                );
             } else {
                 printed = false;
             }
@@ -1021,7 +1080,12 @@ fn reportOutputImpl(lemp: *Lemon, writer: anytype) !void {
         try writer.writeByte('\n');
         var m_ap = stp.ap;
         while (m_ap) |ap| : (m_ap = ap.next) {
-            if (try PrintAction(writer, ap, 30, lemp.opt.show_precedence_conflict)) try writer.writeByte('\n');
+            if (try PrintAction(
+                writer,
+                ap,
+                30,
+                lemp.opt.show_precedence_conflict,
+            )) try writer.writeByte('\n');
         }
         try writer.writeByte('\n');
     }
@@ -1076,7 +1140,13 @@ fn reportOutputImpl(lemp: *Lemon, writer: anytype) !void {
             try rule_print(writer, rp);
             try writer.writeByte('.');
             if (rp.precsym) |precsym| {
-                try writer.print(" [{s} precedence={d}]", .{ precsym.name, precsym.prec.? });
+                try writer.print(
+                    " [{s} precedence={d}]",
+                    .{
+                        precsym.name,
+                        precsym.prec.?,
+                    },
+                );
             }
             try writer.writeByte('\n');
         }
@@ -1090,6 +1160,7 @@ fn reportOutputImpl(lemp: *Lemon, writer: anytype) !void {
 const Fgets = struct {
     in: *[:0]const u8,
 
+    /// Read the next token, or return null at end of input.
     pub fn next(gets: *Fgets) ?[]const u8 {
         if (gets.in.*[0] == '\x00') return null;
         const m_nl = mem.indexOfScalar(u8, gets.in.*, '\n');
@@ -1272,7 +1343,7 @@ fn translate_code(lemp: *Lemon, rp: *Rule) !bool {
     }
     const alloc = lemp.allocator;
     var fallback_buf: [2048]u8 = undefined;
-    var fallback: std.heap.BufferFirstAllocator = .init(&fallback_buf, alloc);
+    var fallback: BufferFirstAllocator = .init(&fallback_buf, alloc);
     const f_alloc = fallback.allocator();
     var string_builder: AllocatingWriter = .init(f_alloc);
     defer string_builder.deinit();
@@ -1299,7 +1370,9 @@ fn translate_code(lemp: *Lemon, rp: *Rule) !bool {
                 .{ rp.rhs[0].index, 1 - sint(rp.rhs.len) },
             );
             alloc.free(rp.codePrefix);
-            rp.codePrefix = try Strsafe(string_builder.writer.buffer[0..string_builder.writer.end]);
+            rp.codePrefix = try Strsafe(
+                string_builder.writer.buffer[0..string_builder.writer.end],
+            );
             string_builder.shrinkRetainingCapacity(0);
             rp.noCode = false;
         }
@@ -1315,13 +1388,22 @@ fn translate_code(lemp: *Lemon, rp: *Rule) !bool {
         if (rp.lhs.dtnum != rp.rhs[0].dtnum) {
             ErrorMsg(lemp.filename, rp.ruleline, "" ++
                 "{s}({s}) and {s}({s}) share the same label but have " ++
-                "different datatypes.", .{ rp.lhs.name, rp.lhsalias, rp.rhs[0].name, rp.rhsalias[0] });
+                "different datatypes.", .{
+                rp.lhs.name,
+                rp.lhsalias,
+                rp.rhs[0].name,
+                rp.rhsalias[0],
+            });
             lemp.errorcnt += 1;
         }
     } else {
         string_builder.shrinkRetainingCapacity(0);
         try writer.print("/*{s}-overwrites-{s}*/", .{ rp.lhsalias, rp.rhsalias[0] });
-        if (mem.indexOf(u8, rp.code, string_builder.writer.buffer[0..string_builder.writer.end])) |skip_idx| {
+        if (mem.indexOf(
+            u8,
+            rp.code,
+            string_builder.writer.buffer[0..string_builder.writer.end],
+        )) |skip_idx| {
             // The code contains a special comment that indicates that it is safe
             // for the LHS label to overwrite left-most RHS label.
             zSkip = skip_idx;
@@ -1337,7 +1419,11 @@ fn translate_code(lemp: *Lemon, rp: *Rule) !bool {
         }) catch unreachable;
     } else {
         rc = true;
-        zLhs = std.fmt.bufPrint(&zLhsBuf, "yylhsminor.yy{d}", .{rp.lhs.dtnum}) catch unreachable;
+        zLhs = std.fmt.bufPrint(
+            &zLhsBuf,
+            "yylhsminor.yy{d}",
+            .{rp.lhs.dtnum},
+        ) catch unreachable;
     }
     string_builder.shrinkRetainingCapacity(0);
     {
@@ -1415,7 +1501,8 @@ fn translate_code(lemp: *Lemon, rp: *Rule) !bool {
         }
         try writer.writeAll(cp[start..]);
         // Main code generation completed
-        // The previous value was also interned (in parseonetoken) so it's freed at the end:
+        // The previous value was also interned (in parseonetoken) so it's freed at the
+        // end:
         rp.code = try Strsafe(string_builder.writer.buffer[0..string_builder.writer.end]);
         string_builder.shrinkRetainingCapacity(0);
     }
@@ -1452,7 +1539,11 @@ fn translate_code(lemp: *Lemon, rp: *Rule) !bool {
             }
             if (!used[i]) {
                 ErrorMsg(lemp.filename, rp.ruleline, "" ++
-                    "Label {s} for \"{s}({s})\" is never used.", .{ alias, rp.rhs[i].name, alias });
+                    "Label {s} for \"{s}({s})\" is never used.", .{
+                    alias,
+                    rp.rhs[i].name,
+                    alias,
+                });
                 lemp.errorcnt += 1;
             }
         } else if (i > 0 and has_destructor(rp.rhs[i], lemp)) {
@@ -1469,11 +1560,19 @@ fn translate_code(lemp: *Lemon, rp: *Rule) !bool {
     // If unable to write LHS values directly into the stack, write the
     // saved LHS value now.
     if (!lhsdirect) {
-        try writer.print("  yymsp[{d}].minor.yy{d} = ", .{ 1 - sint(rp.rhs.len), rp.lhs.dtnum });
+        try writer.print(
+            "  yymsp[{d}].minor.yy{d} = ",
+            .{
+                1 - sint(rp.rhs.len),
+                rp.lhs.dtnum,
+            },
+        );
         try writer.print("{s};\n", .{zLhs});
     }
     // Suffix code generation complete
-    rp.codeSuffix = try Strsafe(string_builder.writer.buffer[0..string_builder.writer.end]);
+    rp.codeSuffix = try Strsafe(
+        string_builder.writer.buffer[0..string_builder.writer.end],
+    );
     if (rp.codePrefix.len > 0 or rp.codeSuffix.len > 0) rp.noCode = false;
     return rc;
 }
@@ -1524,7 +1623,10 @@ fn esc_filename(allocator: Allocator, filename: []const u8) ![]const u8 {
     const writer = &a_list.writer;
     var i: usize = 0;
     writer.writeByte('"') catch return error.OutOfMemory;
-    const skipper = if (extra_suffix.len > 0) mem.indexOf(u8, filename, ".zig") else null;
+    const skipper = if (extra_suffix.len > 0)
+        mem.indexOf(u8, filename, ".zig")
+    else
+        null;
     while (i < filename.len) : (i += 1) {
         if (skipper) |skip| {
             if (skip == i) {
@@ -1536,12 +1638,14 @@ fn esc_filename(allocator: Allocator, filename: []const u8) ![]const u8 {
             '\t' => writer.writeAll("\\t") catch return error.OutOfMemory,
             '\n' => writer.writeAll("\\n") catch return error.OutOfMemory,
             '\\' => writer.writeAll("\\\\") catch return error.OutOfMemory, // chopstix
-            '"' => writer.writeAll("\\\"") catch return error.OutOfMemory, // thanks I hate it
+            '"' => writer.writeAll("\\\"") catch
+                return error.OutOfMemory, // thanks I hate it
             // All the weird stuff gets octal:
             0x01...0x08, 0x0b...0x1f, 0x7f...0xff => |b| {
                 writer.print("\\{o:>3}", .{b}) catch return error.OutOfMemory;
             },
-            ' ', '!', '#'...'[', ']'...'~' => |c| writer.writeByte(c) catch return error.OutOfMemory,
+            ' ', '!', '#'...'[', ']'...'~' => |c| writer.writeByte(c) catch
+                return error.OutOfMemory,
             0x00 => @panic("NUL byte in filename (POSIX is angry)"),
         }
     }
@@ -1922,11 +2026,29 @@ fn reportTableImpl(
 
     var szCodeType: u8 = 0;
     var szActionType: u8 = 0;
-    try out.print("#define YYCODETYPE {s}\n", .{minimum_size_type(0, lemp.nsymbol, &szCodeType)});
+    try out.print(
+        "#define YYCODETYPE {s}\n",
+        .{
+            minimum_size_type(
+                0,
+                lemp.nsymbol,
+                &szCodeType,
+            ),
+        },
+    );
     lineno += 1;
     try out.print("#define YYNOCODE {d}\n", .{lemp.nsymbol});
     lineno += 1;
-    try out.print("#define YYACTIONTYPE {s}\n", .{minimum_size_type(0, lemp.maxAction, &szActionType)});
+    try out.print(
+        "#define YYACTIONTYPE {s}\n",
+        .{
+            minimum_size_type(
+                0,
+                lemp.maxAction,
+                &szActionType,
+            ),
+        },
+    );
     lineno += 1;
     if (lemp.wildcard) |wild| {
         try out.print("#define YYWILDCARD {d}\n", .{wild.index});
@@ -1957,8 +2079,22 @@ fn reportTableImpl(
         try out.print("#define {s}ARG_SDECL {s};\n", .{ name, lemp.arg }); lineno += 1;
         try out.print("#define {s}ARG_PDECL ,{s}\n", .{ name, lemp.arg }); lineno += 1;
         try out.print("#define {s}ARG_PARAM ,{s}\n", .{ name, arg }); lineno += 1;
-        try out.print("#define {s}ARG_FETCH {s}=yypParser->{s};\n", .{ name, lemp.arg, arg }); lineno += 1;
-        try out.print("#define {s}ARG_STORE yypParser->{s}={s};\n", .{ name, arg, arg }); lineno += 1;
+        try out.print(
+            "#define {s}ARG_FETCH {s}=yypParser->{s};\n",
+             .{
+             name,
+             lemp.arg,
+             arg,
+         },
+        ); lineno += 1;
+        try out.print(
+            "#define {s}ARG_STORE yypParser->{s}={s};\n",
+             .{
+             name,
+             arg,
+             arg,
+         },
+        ); lineno += 1;
     } else {
         try out.print("#define {s}ARG_SDECL\n", .{name}); lineno += 1;
         try out.print("#define {s}ARG_PDECL\n", .{name}); lineno += 1;
@@ -1989,8 +2125,22 @@ fn reportTableImpl(
         try out.print("#define {s}CTX_SDECL {s};\n", .{ name, lemp.ctx }); lineno += 1;
         try out.print("#define {s}CTX_PDECL ,{s}\n", .{ name, lemp.ctx }); lineno += 1;
         try out.print("#define {s}CTX_PARAM ,{s}\n", .{ name, ctx }); lineno += 1;
-        try out.print("#define {s}CTX_FETCH {s}=yypParser->{s};\n", .{ name, lemp.ctx, ctx }); lineno += 1;
-        try out.print("#define {s}CTX_STORE yypParser->{s}={s};\n", .{ name, ctx, ctx }); lineno += 1;
+        try out.print(
+            "#define {s}CTX_FETCH {s}=yypParser->{s};\n",
+             .{
+             name,
+             lemp.ctx,
+             ctx,
+         },
+        ); lineno += 1;
+        try out.print(
+            "#define {s}CTX_STORE yypParser->{s}={s};\n",
+             .{
+             name,
+             ctx,
+             ctx,
+         },
+        ); lineno += 1;
     } else {
         try out.print("#define {s}CTX_SDECL\n", .{name}); lineno += 1;
         try out.print("#define {s}CTX_PDECL\n", .{name}); lineno += 1;
@@ -2034,17 +2184,38 @@ fn reportTableImpl(
         // been computed
         try out.print("#define YYNSTATE             {d}\n", .{lemp.nxstate}); lineno += 1;
         try out.print("#define YYNRULE              {d}\n", .{lemp.nrule}); lineno += 1;
-        try out.print("#define YYNRULE_WITH_ACTION  {d}\n", .{lemp.nruleWithAction}); lineno += 1;
-        try out.print("#define YYNTOKEN             {d}\n", .{lemp.nterminal}); lineno += 1;
-        try out.print("#define YY_MAX_SHIFT         {d}\n", .{lemp.nxstate - 1}); lineno += 1;
+        try out.print(
+            "#define YYNRULE_WITH_ACTION  {d}\n",
+             .{lemp.nruleWithAction},
+        ); lineno += 1;
+        try out.print(
+            "#define YYNTOKEN             {d}\n",
+             .{lemp.nterminal},
+        ); lineno += 1;
+        try out.print(
+            "#define YY_MAX_SHIFT         {d}\n",
+             .{lemp.nxstate - 1},
+        ); lineno += 1;
         var i = lemp.minShiftReduce;
         try out.print("#define YY_MIN_SHIFTREDUCE   {d}\n", .{i}); lineno += 1;
         i += lemp.nrule;
         try out.print("#define YY_MAX_SHIFTREDUCE   {d}\n", .{i - 1}); lineno += 1;
-        try out.print("#define YY_ERROR_ACTION      {d}\n", .{lemp.errAction}); lineno += 1;
-        try out.print("#define YY_ACCEPT_ACTION     {d}\n", .{lemp.accAction}); lineno += 1;
-        try out.print("#define YY_NO_ACTION         {d}\n", .{lemp.noAction}); lineno += 1;
-        try out.print("#define YY_MIN_REDUCE        {d}\n", .{lemp.minReduce}); lineno += 1;
+        try out.print(
+            "#define YY_ERROR_ACTION      {d}\n",
+             .{lemp.errAction},
+        ); lineno += 1;
+        try out.print(
+            "#define YY_ACCEPT_ACTION     {d}\n",
+             .{lemp.accAction},
+        ); lineno += 1;
+        try out.print(
+            "#define YY_NO_ACTION         {d}\n",
+             .{lemp.noAction},
+        ); lineno += 1;
+        try out.print(
+            "#define YY_MIN_REDUCE        {d}\n",
+             .{lemp.minReduce},
+        ); lineno += 1;
         i = lemp.minReduce + lemp.nrule;
         try out.print("#define YY_MAX_REDUCE        {d}\n", .{i - 1}); lineno += 1;
     }
@@ -2179,7 +2350,13 @@ fn reportTableImpl(
         var sz: u8 = 0;
         try out.print(
             "static const {s} yy_shift_ofst[] = {{\n",
-            .{minimum_size_type(pActtab.mnTknOfst, lemp.nterminal + lemp.nactiontab, &sz)},
+            .{
+                minimum_size_type(
+                    pActtab.mnTknOfst,
+                    lemp.nterminal + lemp.nactiontab,
+                    &sz,
+                ),
+            },
         );
         lineno += 1;
         lemp.tablesize += n * sz;
@@ -2288,7 +2465,14 @@ fn reportTableImpl(
         for (0..max) |i| {
             const sp = lemp.symbols[i];
             if (sp.fallback) |fallback| {
-                try out.print("  {d: >3},  /* {s: >10} => {s} */\n", .{ fallback.index, sp.name, fallback.name });
+                try out.print(
+                    "  {d: >3},  /* {s: >10} => {s} */\n",
+                    .{
+                        fallback.index,
+                        sp.name,
+                        fallback.name,
+                    },
+                );
             } else {
                 try out.print("    0,  /* {s: >10} => nothing */\n", .{sp.name});
             }
@@ -2374,7 +2558,12 @@ fn reportTableImpl(
         if (p_check1) {
             dprint(
                 "destructor: {s} d_line {?} dtnum {d}, destructor? {s}\n",
-                .{ sp.name, sp.destLineno, sp.dtnum, if (sp.destructor.len > 0) "yes" else "no" },
+                .{
+                    sp.name,
+                    sp.destLineno,
+                    sp.dtnum,
+                    if (sp.destructor.len > 0) "yes" else "no",
+                },
             );
         }
         if (sp.destLineno == null) continue; //  Already emitted
@@ -2465,7 +2654,10 @@ fn reportTableImpl(
                     rp.codeSuffix.ptr == rp2.codeSuffix.ptr)
                 {
                     if (p_check1) {
-                        dprint("case: merging rp2 {d} with rp {d}\n", .{ rp2.iRule, rp.iRule });
+                        dprint(
+                            "case: merging rp2 {d} with rp {d}\n",
+                            .{ rp2.iRule, rp.iRule },
+                        );
                     }
                     try out.print("      case {d}: /* ", .{rp2.iRule});
                     try writeRuleText(out, rp2);
@@ -2493,13 +2685,19 @@ fn reportTableImpl(
             try out.print("      /* ({d}) ", .{rp.iRule});
             try writeRuleText(out, rp);
             if (rp.neverReduce) {
-                try out.print(" (NEVER REDUCES) */ assert(yyruleno!={d});\n", .{rp.iRule});
+                try out.print(
+                    " (NEVER REDUCES) */ assert(yyruleno!={d});\n",
+                    .{rp.iRule},
+                );
                 lineno += 1;
             } else if (rp.doesReduce) {
                 try out.print(" */ yytestcase(yyruleno=={d});\n", .{rp.iRule});
                 lineno += 1;
             } else {
-                try out.print(" (OPTIMIZED OUT) */ assert(yyruleno!={d});\n", .{rp.iRule});
+                try out.print(
+                    " (OPTIMIZED OUT) */ assert(yyruleno!={d});\n",
+                    .{rp.iRule},
+                );
                 lineno += 1;
             }
         }
@@ -2537,7 +2735,14 @@ fn ReportHeader(lemp: *Lemon) !void {
         var f_writer = fh.writer(lemp.io, &out_buffer);
         const out = &f_writer.interface;
         for (1..lemp.nterminal) |i| {
-            try out.print("#define {s}{s: <30} {d:>3}\n", .{ prefix, lemp.symbols[i].name, i });
+            try out.print(
+                "#define {s}{s: <30} {d:>3}\n",
+                .{
+                    prefix,
+                    lemp.symbols[i].name,
+                    i,
+                },
+            );
         }
         try out.flush();
     }
@@ -2719,6 +2924,7 @@ const Lemon = struct {
         .argv = &.{},
     };
 
+    /// Allocate and initialize a new instance.
     pub fn create(allocator: Allocator) !*Lemon {
         const gp = try allocator.create(Lemon);
         errdefer allocator.destroy(gp);
@@ -2765,6 +2971,7 @@ const Lemon = struct {
         return gp;
     }
 
+    /// Release the value and its owned storage.
     pub fn destroy(gp: *Lemon, allocator: Allocator) void {
         var m_rp: ?*Rule = gp.rule;
         var rp_next = m_rp;
@@ -2834,6 +3041,7 @@ const LookaheadAction = struct {
     pub const empty: LookaheadAction = .{ .lookahead = -1, .action = -1 };
 };
 
+/// Compressed parser action table storage.
 const ActTable = struct {
     allocator: Allocator,
     ///  Number of used slots in aAction[]
@@ -2907,7 +3115,10 @@ const ActTable = struct {
     /// state.
     pub fn action(tab: *ActTable, lookahead: u32, an_action: int) !void {
         if (tab.nLookahead >= tab.aLookahead.len) {
-            tab.aLookahead = try tab.allocator.realloc(tab.aLookahead, tab.aLookahead.len + 25);
+            tab.aLookahead = try tab.allocator.realloc(
+                tab.aLookahead,
+                tab.aLookahead.len + 25,
+            );
         }
         if (tab.nLookahead == 0) {
             tab.mxLookahead = @intCast(lookahead);
@@ -2920,7 +3131,10 @@ const ActTable = struct {
                 tab.mnAction = an_action;
             }
         }
-        tab.aLookahead[tab.nLookahead] = .{ .lookahead = @intCast(lookahead), .action = an_action };
+        tab.aLookahead[tab.nLookahead] = .{
+            .lookahead = @intCast(lookahead),
+            .action = an_action,
+        };
         tab.nLookahead += 1;
     }
 
@@ -2987,7 +3201,9 @@ const ActTable = struct {
                 j_loop: while (j < p.nLookahead) : (j += 1) {
                     const k: isize = look_items[j].lookahead - p.mnLookahead + i;
                     if (k < 0 or k >= p.nAction) break :j_loop;
-                    if (look_items[j].lookahead != act_items[uint(k)].lookahead) break :j_loop;
+                    if (look_items[j].lookahead != act_items[uint(k)].lookahead) {
+                        break :j_loop;
+                    }
                     if (look_items[j].action != act_items[uint(k)].action) break :j_loop;
                 }
                 if (j < p.nLookahead) continue :i_loop;
@@ -2998,7 +3214,9 @@ const ActTable = struct {
                 j = 0;
                 j_check: while (j < p.nAction) : (j += 1) {
                     if (act_items[j].lookahead < 0) continue :j_check;
-                    if (act_items[j].lookahead == cast(i32, j) + p.mnLookahead - i) n += 1;
+                    if (act_items[j].lookahead == cast(i32, j) + p.mnLookahead - i) {
+                        n += 1;
+                    }
                 }
 
                 if (n == p.nLookahead) {
@@ -3028,7 +3246,9 @@ const ActTable = struct {
                     if (j < p.nLookahead) continue :i_loop;
                     j = 0;
                     j_check: while (j < p.nAction) : (j += 1) {
-                        if (act_items[j].lookahead == cast(i32, j) + p.mnLookahead - i) break :j_check;
+                        if (act_items[j].lookahead == cast(i32, j) + p.mnLookahead - i) {
+                            break :j_check;
+                        }
                     }
                     if (j == p.nAction) {
                         break :i_loop; // Fits in empty slots
@@ -3049,7 +3269,8 @@ const ActTable = struct {
             act_items[uint(k)] = look_items[j];
             if (k >= p.nAction) p.nAction = @intCast(k + 1);
         }
-        if (makeItSafe and i + p.nterminal >= p.nAction) p.nAction = @intCast(i + p.nterminal + 1);
+        if (makeItSafe and i + p.nterminal >= p.nAction) p.nAction =
+            @intCast(i + p.nterminal + 1);
         p.nLookahead = 0;
 
         // Return the offset that is added to the lookahead in order to get the
@@ -3258,9 +3479,24 @@ fn getstate(lemp: *Lemon) Allocator.Error!*State {
         var m_bp: ?*Config = bp;
         while (m_bp) |a_bp| : (m_bp = a_bp.bp) {
             if (a_bp.dot < a_bp.rp.rhs.len) {
-                dprint("{s}:{d} #({d}) {s} ", .{ a_bp.rp.lhs.name, a_bp.rp.iRule, a_bp.dot, a_bp.rp.rhs[a_bp.dot].name });
+                dprint(
+                    "{s}:{d} #({d}) {s} ",
+                    .{
+                        a_bp.rp.lhs.name,
+                        a_bp.rp.iRule,
+                        a_bp.dot,
+                        a_bp.rp.rhs[a_bp.dot].name,
+                    },
+                );
             } else {
-                dprint("{s}:{d} #({d}) [end] ", .{ a_bp.rp.lhs.name, a_bp.rp.iRule, a_bp.dot });
+                dprint(
+                    "{s}:{d} #({d}) [end] ",
+                    .{
+                        a_bp.rp.lhs.name,
+                        a_bp.rp.iRule,
+                        a_bp.dot,
+                    },
+                );
             }
         }
         dprint("\n", .{});
@@ -3406,7 +3642,14 @@ fn FindLinks(lemp: *Lemon) !void {
         var maybe_cfp: ?*Config = stp.cfp;
         while (maybe_cfp) |cfp| : (maybe_cfp = cfp.next) {
             if (p_check1) {
-                dprint("cfp: {s}:{d} -> {d}\n", .{ cfp.rp.lhs.name, cfp.rp.index, stp.statenum });
+                dprint(
+                    "cfp: {s}:{d} -> {d}\n",
+                    .{
+                        cfp.rp.lhs.name,
+                        cfp.rp.index,
+                        stp.statenum,
+                    },
+                );
             }
             cfp.stp = stp;
         }
@@ -3423,7 +3666,14 @@ fn FindLinks(lemp: *Lemon) !void {
             while (maybe_plp) |plp| : (maybe_plp = plp.next) {
                 var other = plp.cfp;
                 if (p_check1) {
-                    dprint("{s}:{d} ({d}), ", .{ other.rp.lhs.name, other.rp.index, other.dot });
+                    dprint(
+                        "{s}:{d} ({d}), ",
+                        .{
+                            other.rp.lhs.name,
+                            other.rp.index,
+                            other.dot,
+                        },
+                    );
                 }
                 try Plink_add(&other.fplp, cfp);
             }
@@ -3491,7 +3741,8 @@ fn FindActions(lemp: *Lemon) !void {
             if (cfp.rp.rhs.len == cfp.dot) { // Is dot at extreme right?
                 for (0..lemp.nterminal) |j| {
                     if (cfp.fws[j]) {
-                        //  Add a reduce action to the state "stp" which will reduce by the
+                        //  Add a reduce action to the state "stp" which will reduce by
+                        // the
                         //  rule "cfp->rp" if the lookahead symbol is "lemp->symbols[j]"
                         try Action.addRule(&stp.ap, .reduce, lemp.symbols[j], cfp.rp);
                     }
@@ -3524,11 +3775,23 @@ fn FindActions(lemp: *Lemon) !void {
                 // The two actions "ap" and "nap" have the same lookahead.
                 // Figure out which one should be used */
                 if (p_check1) {
-                    dprint("find state: before .{s} .{s}\n", .{ @tagName(ap.type), @tagName(nap.?.type) });
+                    dprint(
+                        "find state: before .{s} .{s}\n",
+                        .{
+                            @tagName(ap.type),
+                            @tagName(nap.?.type),
+                        },
+                    );
                 }
                 lemp.nconflict += resolve_conflict(ap, nap.?);
                 if (p_check1) {
-                    dprint("find state: after .{s} .{s}\n", .{ @tagName(ap.type), @tagName(nap.?.type) });
+                    dprint(
+                        "find state: after .{s} .{s}\n",
+                        .{
+                            @tagName(ap.type),
+                            @tagName(nap.?.type),
+                        },
+                    );
                 }
             }
         }
@@ -3632,7 +3895,12 @@ fn resolve_conflict(apx: *Action, apy: *Action) u32 {
 }
 //| [1500] ErrorMsg
 
-fn ErrorMsg(filename: []const u8, lineno: usize, comptime fmt: []const u8, args: anytype) void {
+fn ErrorMsg(
+    filename: []const u8,
+    lineno: usize,
+    comptime fmt: []const u8,
+    args: anytype,
+) void {
     std.debug.print("{s}:{d}: ", .{ filename, lineno });
     std.debug.print(fmt, args);
     std.debug.print("{s}", .{"\n"});
@@ -3667,6 +3935,7 @@ const E_State = enum {
     waiting_for_token_name,
 };
 
+/// State of the grammar declaration parser.
 pub const PState = struct {
     allocator: Allocator,
     /// Name of the input file
@@ -3740,6 +4009,7 @@ pub const PState = struct {
         .lastrule = null,
     };
 
+    /// Allocate and initialize a new instance.
     pub fn create(allocator: Allocator, gp: *Lemon) !*PState {
         var psp = try allocator.create(PState);
         errdefer allocator.destroy(psp);
@@ -3747,6 +4017,7 @@ pub const PState = struct {
         return psp;
     }
 
+    /// Prepare the parser state for reading a grammar.
     pub fn setup(psp: *PState, gp: *Lemon) !void {
         psp.* = .empty;
         psp.allocator = gp.allocator;
@@ -3757,6 +4028,7 @@ pub const PState = struct {
         errdefer gp.allocator.free(psp.alias);
     }
 
+    /// Release the value and its owned storage.
     pub fn destroy(ps: *PState) void {
         ps.allocator.free(ps.rhs);
         ps.allocator.free(ps.alias);
@@ -3764,6 +4036,7 @@ pub const PState = struct {
     }
 };
 
+/// Conditional-preprocessor branch state.
 const PpState = enum {
     ok,
     pp_syntax_error,
@@ -3773,9 +4046,17 @@ const PpState = enum {
 /// Evaluate the text as a boolean expression.  Return true or false.
 /// Actually (zig edition): returns one or zero, because the consumer uses the
 /// result variable to track nested ifdefs.
-fn eval_preprocessor_boolean(opt: *Options, errcnt: *usize, z: []const u8, lineno: usize) u8 {
+fn eval_preprocessor_boolean(
+    opt: *Options,
+    errcnt: *usize,
+    z: []const u8,
+    lineno: usize,
+) u8 {
     var dummy: usize = 0;
-    return if (eval_impl(opt, errcnt, z, lineno, &dummy) catch unreachable) 1 else 0;
+    return if (eval_impl(opt, errcnt, z, lineno, &dummy) catch unreachable)
+        1
+    else
+        0;
 }
 
 // TODO: Re-evaluate all of this once have a reproducing case for the
@@ -3784,7 +4065,13 @@ fn eval_preprocessor_boolean(opt: *Options, errcnt: *usize, z: []const u8, linen
 /// `progress` is some wacky thing, we're imitating the all-powerful
 /// C integer. If 0 we're not in a recursive call, if positive, we
 /// are.
-fn eval_impl(opt: *Options, errcnt: *usize, z: []const u8, lineno: usize, progress: *usize) !bool {
+fn eval_impl(
+    opt: *Options,
+    errcnt: *usize,
+    z: []const u8,
+    lineno: usize,
+    progress: *usize,
+) !bool {
     var neg: bool = false; // Term is negated
     var res: bool = false; // Result
     var okTerm: bool = true; // Ok to have a term
@@ -3824,7 +4111,13 @@ fn eval_impl(opt: *Options, errcnt: *usize, z: []const u8, lineno: usize, progre
                             n -= 1;
                             if (n == 0) {
                                 var prog: usize = i;
-                                res = eval_impl(opt, errcnt, z[i..k], lineno, &prog) catch {
+                                res = eval_impl(
+                                    opt,
+                                    errcnt,
+                                    z[i..k],
+                                    lineno,
+                                    &prog,
+                                ) catch {
                                     i = prog;
                                     continue :goto .pp_syntax_error;
                                 };
@@ -3968,7 +4261,10 @@ fn preprocess_input(opt: *Options, errcnt: *usize, z: [:0]u8) void {
         if (level == 1) {
             dprint("missing %endif starting on line {d}\n", .{level_lineno});
         } else {
-            dprint("missing {d} %endifs, last starts on line {d}\n", .{ level, level_lineno });
+            dprint(
+                "missing {d} %endifs, last starts on line {d}\n",
+                .{ level, level_lineno },
+            );
         }
         errcnt.* += 1;
     }
@@ -4121,8 +4417,16 @@ fn parseonetoken(psp: *PState, x_init: []const u8) !void {
                 psp.lhsalias = x;
                 psp.state = .lhs_alias_2;
             } else {
-                ErrorMsg(psp.filename, psp.tokenlineno, "" ++
-                    "\"{s}\" is not a valid alias for the LHS \"{s}\"\n", .{ x, psp.lhs.name });
+                ErrorMsg(
+                    psp.filename,
+                    psp.tokenlineno,
+                    "" ++
+                        "\"{s}\" is not a valid alias for the LHS \"{s}\"\n",
+                    .{
+                        x,
+                        psp.lhs.name,
+                    },
+                );
                 psp.errorcnt += 1;
                 psp.state = .resync_after_rule_error;
             }
@@ -4193,7 +4497,9 @@ fn parseonetoken(psp: *PState, x_init: []const u8) !void {
                     psp.alias[psp.nrhs] = "";
                     psp.nrhs += 1;
                 }
-            } else if ((x[0] == '|' or x[0] == '/') and psp.nrhs > 0 and x.len > 0 and isUpper(x[1])) {
+            } else if ((x[0] == '|' or x[0] == '/') and psp.nrhs > 0 and
+                x.len > 0 and isUpper(x[1]))
+            {
                 var msp = psp.rhs[psp.nrhs - 1];
                 if (msp.type != .multiterminal) {
                     const origmsp = msp;
@@ -4438,7 +4744,8 @@ fn parseonetoken(psp: *PState, x_init: []const u8) !void {
                 // Cisms: the null sentinel, and (consequently) bare char *. So
                 // idiomatic Zig looks quite different.
                 var zBuffer: [50]u8 = undefined; // Line macro buffer
-                // The code assumes declargslot is pointing at something, so null should be
+                // The code assumes declargslot is pointing at something, so null should
+                // be
                 // unreachable here:
                 const declargslot = psp.declargslot.?;
                 const zOld: []const u8 = declargslot.*;
@@ -4457,15 +4764,25 @@ fn parseonetoken(psp: *PState, x_init: []const u8) !void {
                     psp.tokenlineno > 1 and
                     (psp.decllinenoslot == null or psp.decllinenoslot.?.* != 0);
                 if (addLineMacro) {
-                    zLine = std.fmt.bufPrint(&zBuffer, "#line {d} ", .{psp.tokenlineno}) catch |err| slice: {
+                    zLine = std.fmt.bufPrint(
+                        &zBuffer,
+                        "#line {d} ",
+                        .{psp.tokenlineno},
+                    ) catch |err| slice: {
                         // Should be literally impossible but ¯\_(ツ)_/¯
-                        ErrorMsg(psp.filename, psp.tokenlineno, "" ++
-                            "Buffer overflow on #line directive print: {s}", .{@errorName(err)});
+                        ErrorMsg(
+                            psp.filename,
+                            psp.tokenlineno,
+                            "" ++
+                                "Buffer overflow on #line directive print: {s}",
+                            .{@errorName(err)},
+                        );
                         psp.errorcnt += 1;
                         break :slice zBuffer[0..0];
                     };
                     n += zLine.len + q_file.len + 1; // newline
-                    if (zOld.len > 0 and zOld[zOld.len - 1] != '\n') n += 1; // also newline
+                    if (zOld.len > 0 and
+                        zOld[zOld.len - 1] != '\n') n += 1; // also newline
                 }
                 // We put this back on declargslot and PSP once we know how long the
                 // slice actually should be.
@@ -4582,15 +4899,22 @@ fn parseonetoken(psp: *PState, x_init: []const u8) !void {
         .waiting_for_class_token => {
             if (x[0] == '.') {
                 psp.state = .waiting_for_decl_or_rule;
-            } else if (isUpper(x[0]) or ((x[0] == '|' or x[0] == '/') and isUpper(x[1]))) {
+            } else if (isUpper(x[0]) or ((x[0] == '|' or x[0] == '/') and
+                isUpper(x[1])))
+            {
                 const msp = psp.tkclass;
                 msp.subsym = subsym: {
                     if (msp.subsym.len == 0)
                         break :subsym try psp.allocator.alloc(*Symbol, 1)
                     else
-                        break :subsym try psp.allocator.realloc(msp.subsym, msp.subsym.len + 1);
+                        break :subsym try psp.allocator.realloc(
+                            msp.subsym,
+                            msp.subsym.len + 1,
+                        );
                 };
-                msp.subsym[msp.subsym.len - 1] = try Symbol_new(if (isUpper(x[0])) x else x[1..]);
+                msp.subsym[msp.subsym.len - 1] = try Symbol_new(
+                    if (isUpper(x[0])) x else x[1..],
+                );
             } else {
                 ErrorMsg(psp.filename, psp.tokenlineno, "" ++
                     "%token_class argument \"{s}\" should be a token", .{x});
@@ -4608,6 +4932,7 @@ fn parseonetoken(psp: *PState, x_init: []const u8) !void {
     }
 }
 
+/// Supported grammar declaration kinds.
 const Declaration = enum {
     name,
     include,
@@ -4668,7 +4993,7 @@ const directive_list = [_]struct { []const u8, Declaration }{
     .{ "token_class", .token_class },
 };
 
-const declarations = std.StaticStringMap(Declaration).initComptime(directive_list);
+const declarations = StaticStringMap(Declaration).initComptime(directive_list);
 
 /// Lemon puts the scanner loop in `Parse`, I prefer it separate.
 fn scan(ps: *PState, fb: [:0]const u8) !void {
@@ -4750,7 +5075,10 @@ fn scan(ps: *PState, fb: [:0]const u8) !void {
                     const startchar = fb[i];
                     var prevc: u8 = 0;
                     i += 1;
-                    while (fb[i] != 0 and (fb[i] != startchar or prevc == '\\')) : (i += 1) {
+                    while (fb[i] != 0 and
+                        (fb[i] != startchar or
+                            prevc == '\\')) : (i += 1)
+                    {
                         if (fb[i] == '\n') lineno += 1;
                         if (prevc == '\\')
                             prevc = 0
@@ -4769,7 +5097,9 @@ fn scan(ps: *PState, fb: [:0]const u8) !void {
             }
         } else if (isAlnum(fb[i])) {
             while (fb[i] != 0 and (isAlnum(fb[i]) or fb[i] == '_')) : (i += 1) {}
-        } else if (i + 2 < fb.len and fb[i] == ':' and fb[i + 1] == ':' and fb[i + 2] == '=') {
+        } else if (i + 2 < fb.len and fb[i] == ':' and fb[i + 1] == ':' and
+            fb[i + 2] == '=')
+        {
             i += 3;
         } else if (fb[i] == '/' or fb[i] == '|' and isAlpha(fb[i + 1])) {
             i += 2;
@@ -4798,7 +5128,12 @@ fn liveActionForSymbol(stp: *State, sp: *Symbol) ?*Action {
     return null;
 }
 
-fn selectorChangesDefault(stp: *State, sp: *Symbol, rbest: *Rule, wildcard: ?*Symbol) bool {
+fn selectorChangesDefault(
+    stp: *State,
+    sp: *Symbol,
+    rbest: *Rule,
+    wildcard: ?*Symbol,
+) bool {
     var lookahead = sp;
     if (lookahead.fallback) |fallback| {
         if (liveActionForSymbol(stp, fallback)) |ap| {
@@ -5066,7 +5401,10 @@ fn Compute_actiontable(lemp: *Lemon) !*ActTable {
             actions: while (m_ap) |ap| : (m_ap = ap.next) {
                 if (ap.sp.index >= lemp.nterminal) continue :actions;
                 if (p_check1) j += 1;
-                if (p_debug) dprint("adding >= nterminal type {s}\n", .{@tagName(ap.type)});
+                if (p_debug) dprint(
+                    "adding >= nterminal type {s}\n",
+                    .{@tagName(ap.type)},
+                );
                 const m_action = compute_action(lemp, ap);
                 if (m_action) |action| {
                     try pActtab.action(ap.sp.index, @intCast(action));
@@ -5091,14 +5429,20 @@ fn Compute_actiontable(lemp: *Lemon) !*ActTable {
                 if (ap.sp.index < lemp.nterminal) continue :actions;
                 if (ap.sp.index == lemp.nsymbol) continue :actions;
                 if (p_check1) j += 1;
-                if (p_debug) dprint("adding < nterminal type {s}\n", .{@tagName(ap.type)});
+                if (p_debug) dprint(
+                    "adding < nterminal type {s}\n",
+                    .{@tagName(ap.type)},
+                );
                 const m_action = compute_action(lemp, ap);
                 if (m_action) |action| {
                     try pActtab.action(ap.sp.index, @intCast(action));
                 }
             }
             if (p_check1) {
-                dprint("\n nonterminal: State {d} with {d} actions\n", .{ stp.statenum, j });
+                dprint(
+                    "\n nonterminal: State {d} with {d} actions\n",
+                    .{ stp.statenum, j },
+                );
             }
             stp.iNtOfst = try pActtab.insert(false);
             if (stp.iNtOfst < mnNtOfst) mnNtOfst = stp.iNtOfst;
@@ -5129,6 +5473,7 @@ fn Compute_actiontable(lemp: *Lemon) !*ActTable {
     return pActtab;
 }
 
+/// Runtime configuration options.
 const Options = struct {
     version: bool = false,
     rpflag: bool = false,
@@ -5147,6 +5492,7 @@ const Options = struct {
     nDefineUsed: u32 = 0,
     bDefineUsed: []bool = undefined,
 
+    /// Release resources owned by this value.
     pub fn deinit(o: *Options, alloc: Allocator) void {
         alloc.free(o.azDefine);
         alloc.free(o.bDefineUsed);
@@ -5203,7 +5549,13 @@ fn errline(args: []const [:0]const u8, i: usize) void {
     _ = .{ args, i };
 }
 
-fn handleflags(opt: *Options, flag: u8, arg: []const u8, set: bool, allocator: Allocator) !usize {
+fn handleflags(
+    opt: *Options,
+    flag: u8,
+    arg: []const u8,
+    set: bool,
+    allocator: Allocator,
+) !usize {
     switch (flag) {
         'b' => opt.only_basis = set,
         'c' => opt.no_compress = set,
@@ -5212,7 +5564,10 @@ fn handleflags(opt: *Options, flag: u8, arg: []const u8, set: bool, allocator: A
             if (arg.len > 0) {
                 opt.azDefine = try allocator.realloc(opt.azDefine, opt.azDefine.len + 1);
                 opt.azDefine[opt.azDefine.len - 1] = arg;
-                opt.bDefineUsed = try allocator.realloc(opt.bDefineUsed, opt.bDefineUsed.len + 1);
+                opt.bDefineUsed = try allocator.realloc(
+                    opt.bDefineUsed,
+                    opt.bDefineUsed.len + 1,
+                );
                 opt.bDefineUsed[opt.bDefineUsed.len - 1] = false;
             } else {
                 return 1;
@@ -5225,8 +5580,14 @@ fn handleflags(opt: *Options, flag: u8, arg: []const u8, set: bool, allocator: A
                         // Clobber with the last value (aliasing is harmless)
                         opt.azDefine[i] = opt.azDefine[opt.azDefine.len - 1];
                         opt.bDefineUsed[i] = opt.bDefineUsed[opt.bDefineUsed.len - 1];
-                        opt.azDefine = try allocator.realloc(opt.azDefine, opt.azDefine.len - 1);
-                        opt.bDefineUsed = try allocator.realloc(opt.bDefineUsed, opt.bDefineUsed.len - 1);
+                        opt.azDefine = try allocator.realloc(
+                            opt.azDefine,
+                            opt.azDefine.len - 1,
+                        );
+                        opt.bDefineUsed = try allocator.realloc(
+                            opt.bDefineUsed,
+                            opt.bDefineUsed.len - 1,
+                        );
                     }
                 }
             }
@@ -5269,7 +5630,13 @@ fn OptInit(opt: *Options, args: []const [:0]const u8, allocator: Allocator) !voi
                 continue;
             }
             if (arg[0] == '+' or arg[0] == '-') {
-                errcnt += try handleflags(opt, arg[1], arg[2..], arg[0] == '-', allocator);
+                errcnt += try handleflags(
+                    opt,
+                    arg[1],
+                    arg[2..],
+                    arg[0] == '-',
+                    allocator,
+                );
             } else if (mem.indexOfScalar(u8, arg, '=')) |_| {
                 errcnt += try handleswitch(opt, arg, allocator);
             }
@@ -5373,10 +5740,11 @@ fn stats_line(in: anytype, zLabel: []const u8, iValue: usize) !void {
     try in.print(" {d: >5}\n", .{iValue});
 }
 
-pub fn main(init: std.process.Init) !void {
+/// Run the command-line entry point.
+pub fn main(init: Init) !void {
     var gpa = gpa: {
         if (is_debug) {
-            const dbgpa: std.heap.DebugAllocator(.{}) = .init;
+            const dbgpa: DebugAllocator(.{}) = .init;
             break :gpa dbgpa;
         } else {
             break :gpa std.heap.smp_allocator;
@@ -5561,7 +5929,13 @@ pub fn main(init: std.process.Init) !void {
             for (lem.sorted) |stp| {
                 var maybe_cfp: ?*Config = stp.cfp;
                 while (maybe_cfp) |cfp| : (maybe_cfp = cfp.next) {
-                    dprint("cfp: {s}:{d} fplp count: ", .{ cfp.rp.lhs.name, cfp.rp.index });
+                    dprint(
+                        "cfp: {s}:{d} fplp count: ",
+                        .{
+                            cfp.rp.lhs.name,
+                            cfp.rp.index,
+                        },
+                    );
                     var plp_count: usize = 0;
                     var maybe_plp: ?*PLink = cfp.fplp;
                     while (maybe_plp) |plp| : (maybe_plp = plp.next) {
@@ -5813,18 +6187,22 @@ fn sequenceRules(lem: *Lemon) void {
 threadlocal var str_safe: StrSafe = undefined;
 threadlocal var is_a_strsafe: bool = false;
 
+/// Interned strings with stable storage.
 const StrSafe = struct {
     safe: StringArrayHashMap(void),
     allocator: Allocator,
 
+    /// Initialize the state and its required resources.
     pub fn init(allocator: Allocator) StrSafe {
         return .{ .allocator = allocator, .safe = .empty };
     }
 
+    /// Look up an existing interned value.
     pub fn find(strsafe: *StrSafe, key: []const u8) ?[]const u8 {
         return strsafe.safe.getKey(key);
     }
 
+    /// Return the canonical stored value, inserting it when absent.
     pub fn intern(strsafe: *StrSafe, k: []const u8) ![]const u8 {
         if (strsafe.safe.getKey(k)) |key| {
             return key;
@@ -5864,10 +6242,12 @@ fn Strsafe_free() void {
 //| Symbols
 //|
 
+/// Interned grammar symbols indexed by name.
 const SymbolSafe = struct {
     safe: StringArrayHashMap(*Symbol),
     allocator: Allocator,
 
+    /// Return the canonical stored value, inserting it when absent.
     pub fn intern(symsafe: *SymbolSafe, x: []const u8) !*Symbol {
         if (symsafe.safe.get(x)) |sym| {
             return sym;
@@ -5883,6 +6263,7 @@ const SymbolSafe = struct {
 //| specifically their [0] subsym. So we can't keep them in the SymbolSafe:
 //| we create a separate freelist to store them.
 
+/// Reusable symbol storage.
 const SymFreelist = struct {
     sp: *Symbol,
     next: ?*SymFreelist,
@@ -5950,9 +6331,17 @@ fn Symbol_arrayof() []*Symbol {
 //| [5840]
 //
 fn Symbol_lessThanFn(_: void, a: *Symbol, b: *Symbol) bool {
-    const a_val: u8 = if (a.type == .multiterminal) 3 else if (a.name[0] > 'Z') 2 else 1;
-    const b_val: u8 = if (b.type == .multiterminal) 3 else if (b.name[0] > 'Z') 2 else 1;
-    if (a_val < b_val) return true else if (a_val > b_val) return false;
+    const a_val: u8 = if (a.type == .multiterminal) 3 else if (a.name[0] > 'Z')
+        2
+    else
+        1;
+    const b_val: u8 = if (b.type == .multiterminal) 3 else if (b.name[0] > 'Z')
+        2
+    else
+        1;
+    if (a_val < b_val)
+        return true
+    else if (a_val > b_val) return false;
     return (a.index > b.index);
 }
 
@@ -5962,6 +6351,7 @@ fn Symbol_lessThanFn(_: void, a: *Symbol, b: *Symbol) bool {
 //| state.  No sin in that, not in an application, but we're going to package it
 //| up into:
 
+/// Working and sorted lists of parser configurations.
 pub const ConfigLists = struct {
     allocator: Allocator,
     pool: MemoryPool(Config),
@@ -5972,12 +6362,15 @@ pub const ConfigLists = struct {
     config_table: ArrayHashMap(*Config, void, ConfigContext, false),
 };
 
+/// Hashing and equality for parser configuration keys.
 const ConfigContext = struct {
+    /// Compare values for lookup equality.
     pub fn eql(_: ConfigContext, c1: *Config, c2: *Config, _: usize) bool {
         return c1.rp.index == c2.rp.index and c1.dot == c2.dot;
     }
 
     // [5822]
+    /// Compute the hash used for lookup.
     pub fn hash(_: ConfigContext, c: *Config) u32 {
         // This is where I brag just a little, having spotted an error
         // of no practical significance in lemon.c as it was when I
@@ -6264,3 +6657,8 @@ test "preprocessor keeps nested else inside an excluded branch excluded" {
     try std.testing.expect(mem.indexOf(u8, input, "outer else") != null);
     try std.testing.expect(mem.indexOf(u8, input, "visible") != null);
 }
+
+const StaticStringMap = std.StaticStringMap;
+const BufferFirstAllocator = std.heap.BufferFirstAllocator;
+const Init = std.process.Init;
+const DebugAllocator = std.heap.DebugAllocator;
