@@ -70,11 +70,8 @@ pub fn build(b: *std.Build) void {
         "explain_conflicts",
         b.option(bool, "explain_conflicts", "Generate parsing conflict counterexamples") orelse false,
     );
-    z_opt.addOption(
-        bool,
-        "clean_exit",
-        b.option(bool, "clean_exit", "Always exit with 0") orelse false,
-    );
+    const clean_exit = b.option(bool, "clean_exit", "Always exit with 0") orelse false;
+    z_opt.addOption(bool, "clean_exit", clean_exit);
     z_opt.addOption(
         bool,
         "quiet",
@@ -157,6 +154,28 @@ pub fn build(b: *std.Build) void {
 
     test_step.dependOn(&run_zitron_unit_tests.step);
     test_step.dependOn(&run_lemon_unit_tests.step);
+
+    // Using the grammar itself as the output directory makes any file creation fail.
+    const dev_null = b.addRunArtifact(zitron_exe);
+    dev_null.addArgs(&.{ "--dev-null", "-Se", "-d" });
+    dev_null.addFileArg(b.path("samples/shift_reduce.zy"));
+    dev_null.addFileArg(b.path("samples/shift_reduce.zy"));
+    dev_null.expectStdErrEqual("");
+    dev_null.expectExitCode(0);
+    test_step.dependOn(&dev_null.step);
+
+    // Unused aliases are diagnosed during code generation.
+    const unused = b.addWriteFiles();
+    _ = unused.add("unused.zy", "input ::= TOKEN(Unused). { _ = 1; }\n");
+    const dev_null_error = b.addRunArtifact(zitron_exe);
+    dev_null_error.setCwd(unused.getDirectory());
+    dev_null_error.addArgs(&.{ "-NSe", "-d", "unused.zy", "unused.zy" });
+    dev_null_error.expectStdErrEqual(
+        "unused.zy:1: Alias Unused for \"TOKEN(Unused)\" is never used\n",
+    );
+    dev_null_error.expectExitCode(if (clean_exit) 0 else 1);
+    test_step.dependOn(&dev_null_error.step);
+
     addLemonErrorPathTest(
         b,
         lemon_exe,

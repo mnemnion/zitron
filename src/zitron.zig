@@ -951,26 +951,35 @@ fn file_makename(zyt: *Zitron, suffix: []const u8) OOM![]const u8 {
     return buf.toOwnedSlice();
 }
 
-/// Open a file with a name based on the name of the input file,
-/// but with a different (specified) suffix, and return a pointer
-/// to the stream.
-fn file_open(
-    zyt: *Zitron,
-    suffix: []const u8,
-    escape: bool,
-    mode: std.Io.Dir.CreateFileOptions,
-) OOM!?File {
-    try assign_outname(zyt, suffix, escape);
-    const fh = open_file(zyt, zyt.outname, mode);
-    return fh;
-}
+/// Owns the writer and buffer for one generated file.
+const Output = struct {
+    buffer: [4096]u8,
+    /// Only the file writer owns a handle that needs closing.
+    stream: union(enum) {
+        file: File.Writer,
+        discard: std.Io.Writer.Discarding,
+    },
 
-fn open_file(
-    zyt: *Zitron,
-    name: []const u8,
-    mode: std.Io.Dir.CreateFileOptions,
-) OOM!?File {
-    return std.Io.Dir.cwd().createFile(zyt.io, name, mode) catch |err| {
+    fn open(output: *Output, zyt: *Zitron, name: []const u8) ?*std.Io.Writer {
+        if (zyt.opt.dev_null) {
+            output.stream = .{ .discard = .init(&output.buffer) };
+            return &output.stream.discard.writer;
+        }
+        const file = open_file(zyt, name) orelse return null;
+        output.stream = .{ .file = file.writer(zyt.io, &output.buffer) };
+        return &output.stream.file.interface;
+    }
+
+    fn close(output: *Output) void {
+        switch (output.stream) {
+            .file => |*writer| writer.file.close(writer.io),
+            .discard => {},
+        }
+    }
+};
+
+fn open_file(zyt: *Zitron, name: []const u8) ?File {
+    return std.Io.Dir.cwd().createFile(zyt.io, name, .{}) catch |err| {
         zyt.errorcnt += 1;
         switch (err) {
             error.IsDir => {
@@ -1198,17 +1207,12 @@ fn PrintAction(
 
 /// Generate the "*.out" log file
 fn ReportOutput(zyt: *Zitron) !void {
-    const m_fh = try file_open(zyt, ".out", false, .{});
-    if (m_fh) |fh| {
-        defer fh.close(zyt.io);
-        var out_buffer: [4096]u8 = undefined;
-        var f_writer = fh.writer(zyt.io, &out_buffer);
-        const out = &f_writer.interface;
-        try reportOutputImpl(zyt, out);
-        try out.flush();
-    } else {
-        return; // No file handle
-    }
+    try assign_outname(zyt, ".out", false);
+    var output: Output = undefined;
+    const out = output.open(zyt, zyt.outname) orelse return;
+    defer output.close();
+    try reportOutputImpl(zyt, out);
+    try out.flush();
 }
 
 /// Write the report to the provided writer.
@@ -2856,15 +2860,11 @@ fn ReportTable(
         try out.flush();
         return;
     }
-    const m_out_fh = try open_file(zyt, zyt.outname, .{});
-    if (m_out_fh) |fh| {
-        defer fh.close(zyt.io);
-        var out_buffer: [4096]u8 = undefined;
-        var f_writer = fh.writer(zyt.io, &out_buffer);
-        const out = &f_writer.interface;
-        try reportTableImpl(zyt, in, out);
-        try out.flush();
-    } else {} // No file handle
+    var output: Output = undefined;
+    const out = output.open(zyt, zyt.outname) orelse return;
+    defer output.close();
+    try reportTableImpl(zyt, in, out);
+    try out.flush();
 }
 
 fn reportTableImpl(
@@ -3856,15 +3856,12 @@ fn reportTableImpl(
     try tplt_print(out, zyt, zyt.extracode, &lineno);
 
     if (zyt.opt.sql_flag) {
-        const m_sql_fh = try file_open(zyt, ".sql", false, .{});
-        if (m_sql_fh) |fh| {
-            defer fh.close(zyt.io);
-            var out_buffer: [4096]u8 = undefined;
-            var f_writer = fh.writer(zyt.io, &out_buffer);
-            const sql = &f_writer.interface;
-            try ReportSql(zyt, pActtab, sql);
-            try sql.flush();
-        } else {} // No file handle
+        try assign_outname(zyt, ".sql", false);
+        var output: Output = undefined;
+        const sql = output.open(zyt, zyt.outname) orelse return;
+        defer output.close();
+        try ReportSql(zyt, pActtab, sql);
+        try sql.flush();
     }
 }
 
@@ -3958,18 +3955,15 @@ fn ReportHeader(zyt: *Zitron) !void {
         .{ dir, zyt.defines.get("🍋TOKEN_ENUM").? },
     );
     defer zyt.allocator.free(tok_filename);
-    const m_fh = try open_file(zyt, tok_filename, .{});
-    if (m_fh) |fh| {
-        defer fh.close(zyt.io);
-        var out_buffer: [4096]u8 = undefined;
-        var f_writer = fh.writer(zyt.io, &out_buffer);
-        const out = &f_writer.interface;
-        var line_dummy: usize = 0;
-        try print_token_enum(zyt, out, &line_dummy);
-        try out.flush();
-    } else {
+    var output: Output = undefined;
+    const out = output.open(zyt, tok_filename) orelse {
         std.debug.print("did not open token file\n", .{});
-    }
+        return;
+    };
+    defer output.close();
+    var line_dummy: usize = 0;
+    try print_token_enum(zyt, out, &line_dummy);
+    try out.flush();
 }
 
 /// The God Object handling state for the parser generator.
@@ -7322,6 +7316,7 @@ const Options = struct {
     enum_file: bool = config.enum_file,
     no_compress: bool = config.no_compress,
     fifo: bool = false,
+    dev_null: bool = false,
     print_pp: bool = false,
     linenos: bool = config.line_numbers,
     show_conflicts: bool = config.show_conflicts,
@@ -7354,6 +7349,7 @@ const OptionKind = enum {
     enum_file,
     no_compress,
     fifo,
+    dev_null,
     print_pp,
     linenos,
     show_conflicts,
@@ -7384,6 +7380,7 @@ const OptionKind = enum {
             'g' => .grammar,
             'h' => .help,
             'l' => .linenos,
+            'N' => .dev_null,
             'P' => .print_pp,
             'q' => .quiet,
             's' => .statistics,
@@ -7407,6 +7404,7 @@ const OptionKind = enum {
             .enum_file,
             .no_compress,
             .fifo,
+            .dev_null,
             .print_pp,
             .linenos,
             .show_conflicts,
@@ -7435,6 +7433,7 @@ const option_list = [_]struct { []const u8, OptionKind }{
     .{ "enum-file", .enum_file },
     .{ "no-compress", .no_compress },
     .{ "fifo", .fifo },
+    .{ "dev-null", .dev_null },
     .{ "pp-only", .print_pp },
     .{ "line-numbers", .linenos },
     .{ "show-conflicts", .show_conflicts },
@@ -7577,6 +7576,7 @@ fn assignFlag(opt: *Options, opt_kind: OptionKind) void {
         .enum_file => opt.enum_file = !opt.enum_file,
         .no_compress => opt.no_compress = !opt.no_compress,
         .fifo => opt.fifo = true,
+        .dev_null => opt.dev_null = true,
         .print_pp => opt.print_pp = !opt.print_pp,
         .linenos => opt.linenos = !opt.linenos,
         .show_conflicts => opt.show_conflicts = !opt.show_conflicts,
@@ -7771,6 +7771,8 @@ const help_string =
     \\                             standard output with all comments, actions, and other extraneous
     \\                             text removed.
     \\   -l --line-numbers         Add "// #line" comments in the generated parser's Zig code.
+    \\   -N --dev-null             Suppress all writing to disk.  Any output routines are executed,
+    \\                             so errors are reported, but no files are created.
     \\   -P --pp-only              Run the "%if" preprocessor step only and print the revised
     \\                             grammar file.
     \\   -q --quiet                Suppress generation of the report file.
@@ -7920,7 +7922,7 @@ pub fn main(init: Init) !void {
     if (opt.version) {
         var stdout_writer = std.Io.File.stdout().writer(init.io, &stdout_buffer);
         const stdout = &stdout_writer.interface;
-        stdout.print("{s} version 0.3.3\n", .{shortProgramName(args)}) catch {};
+        stdout.print("{s} version 0.3.5\n", .{shortProgramName(args)}) catch {};
         stdout.flush() catch {};
         exit(0);
     }

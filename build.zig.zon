@@ -2,7 +2,7 @@
 .{
     .name = .zitron,
 
-    .version = "0.3.4",
+    .version = "0.3.5",
 
     .minimum_zig_version = "0.17.1",
 
