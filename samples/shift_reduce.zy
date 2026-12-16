@@ -1,0 +1,97 @@
+%include {
+//! Check reduction timing at the boundary between parser and tokenizer.
+
+const State = struct {
+    reductions: usize = 0,
+    destroyed: usize = 0,
+    errors: usize = 0,
+    seen: ?usize = null,
+    accepted: bool = false,
+    fail: bool = false,
+};
+
+%ifdef COMPRESSION_EXPECTED
+const eager = true;
+%else
+const eager = false;
+%endif
+}
+
+%extra_context { state: *State }
+%token_type usize
+%token_destructor { state.destroyed += 1; }
+%syntax_error { state.errors += 1; }
+%parse_accept { state.accepted = true; }
+
+input ::= prefix marker B.
+prefix ::= item. {
+    try std.testing.expectEqual(eager, yyLookahead == YYNOCODE);
+    state.reductions += 1;
+}
+item ::= A. {
+    try std.testing.expectEqual(eager, yyLookahead == YYNOCODE);
+    if (state.fail) return error.ActionFailed;
+    state.reductions += 1;
+}
+marker ::= . {
+    try std.testing.expectEqual(@intFromEnum(TokenKind.B), yyLookahead);
+    state.seen = yyLookaheadToken;
+}
+
+input ::= X middle B.
+middle ::= OK.
+middle ::= error. {
+    try std.testing.expectEqual(@intFromEnum(TokenKind.B), yyLookahead);
+    state.seen = yyLookaheadToken;
+}
+
+%code {
+//| Tests
+
+test "shift-reduce finishes the chain before the next token" {
+    var state: State = .{};
+    var parser: Parser = undefined;
+    try parser.init(std.testing.allocator, &state);
+    defer parser.deinit();
+
+    try parser.parse(.A, 11);
+    try std.testing.expectEqual(if (eager) 2 else 0, state.reductions);
+    try std.testing.expectEqual(if (eager) 1 else 0, state.destroyed);
+    try std.testing.expectEqual(null, state.seen);
+
+    try parser.parse(.B, 22);
+    try std.testing.expectEqual(2, state.reductions);
+    try std.testing.expectEqual(22, state.seen);
+    try std.testing.expect(!state.accepted);
+    try parser.finalize();
+    try std.testing.expect(state.accepted);
+    try std.testing.expectEqual(2, state.destroyed);
+}
+
+test "shift-reduce preserves the token that triggered error recovery" {
+    var state: State = .{};
+    var parser: Parser = undefined;
+    try parser.init(std.testing.allocator, &state);
+    defer parser.deinit();
+
+    try parser.parse(.X, 11);
+    try parser.parse(.B, 22);
+    try std.testing.expectEqual(1, state.errors);
+    try std.testing.expectEqual(22, state.seen);
+    try parser.finalize();
+    try std.testing.expect(state.accepted);
+}
+
+%ifdef COMPRESSION_EXPECTED
+test "shift-reduce propagates action failure from the shift call" {
+    var state: State = .{ .fail = true };
+    var parser: Parser = undefined;
+    try parser.init(std.testing.allocator, &state);
+    defer parser.deinit();
+
+    try std.testing.expectError(error.ActionFailed, parser.parse(.A, 11));
+    parser.reset();
+    try std.testing.expectEqual(1, state.destroyed);
+}
+%endif
+}
