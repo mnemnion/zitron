@@ -231,6 +231,16 @@ pub fn build(b: *std.Build) void {
         optimize,
         test_step,
         test_filters,
+        "shift-reduce",
+        "samples/shift_reduce.zy",
+    );
+    addZitronCompressionTests(
+        b,
+        zitron_exe,
+        target,
+        optimize,
+        test_step,
+        test_filters,
         "fallback",
         "samples/compression_fallback.zy",
     );

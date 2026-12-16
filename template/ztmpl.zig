@@ -435,7 +435,7 @@ fn yy_find_shift_action(
     /// Current state number
     yy_stateno: YYACTIONTYPE,
 ) YYACTIONTYPE {
-    if (yy_stateno > YY_MAX_SHIFT) return yy_stateno;
+    yy_assert(yy_stateno <= YY_MAX_SHIFT);
     yy_assert(yy_stateno <= YY_SHIFT_COUNT);
     if (comptime YYCOVERAGE) {
         yycoverage[yy_stateno][yy_ilookahead] = true;
@@ -563,7 +563,7 @@ inline fn yyTrackMaxStackDepth(
     }
 }
 
-/// Perform a shift action.
+/// Push the symbol and return the new state or pending reduction.
 fn yy_shift(
     /// The parser to be shifted
     yypParser: *🍋PARSER_NAME,
@@ -573,7 +573,7 @@ fn yy_shift(
     yyMajor: YYCODETYPE,
     /// The minor token to shift in
     yyMinor: YY_TOKEN_TYPE,
-) 🍋PARSER_ERROR!void {
+) 🍋PARSER_ERROR!YYACTIONTYPE {
     yypParser.tos += 1;
     yyTrackMaxStackDepth(yypParser, 0);
     var yytos = yypParser.tos;
@@ -586,7 +586,7 @@ fn yy_shift(
             }
             yypParser.tos -= 1;
             try yyStackOverflow(yypParser);
-            return;
+            return yypParser.tos[0].stateno;
         };
         yytos = yypParser.tos;
         yy_assert(@intFromPtr(yytos) <= @intFromPtr(yypParser.stack_end));
@@ -598,6 +598,7 @@ fn yy_shift(
     yytos[0].major = yyMajor;
     yytos[0].minor.🍋TOKEN_FIELD = yyMinor;
     yyTraceShift(yypParser, yy_new, "Shift");
+    return yy_new;
 }
 
 /// For rule J, yyRuleInfoLhs[J] contains the symbol on the left-hand side
@@ -802,9 +803,10 @@ fn yyParse(
     /// The major token enum
     yy_token: 🍋TOKEN_ENUM,
     /// The value for the token
-    yyminor: YY_TOKEN_TYPE
+    yyTokenValue: YY_TOKEN_TYPE
     🍋ARG_PDECL               // Optional %extra_argument parameter
 ) 🍋PARSER_ERROR!void {
+    var yyminor = yyTokenValue;
     var yyminorunion: YYMINORTYPE = undefined;
     var yyact: YYACTIONTYPE = undefined;   // The parser action.
     var yyendofinput: bool = false;
@@ -827,41 +829,17 @@ fn yyParse(
         yy_assert(@intFromPtr(yypParser.tos) >= @intFromPtr(yypParser.stack));
         yy_assert(yyact == yypParser.tos[0].stateno);
         yyact = yy_find_shift_action(yymajor, yyact);
-        if( yyact >= YY_MIN_REDUCE ){
-            const yyruleno = yyact - YY_MIN_REDUCE; // Reduce by this rule
-            yy_assert(yyruleno < yyRuleName.len);
-            if (comptime !NDEBUG) {
-                🍋TRACE_REDUCE
-            }
-            // Check that the stack is large enough to grow by a single entry
-            // if the RHS of the rule is empty.  This ensures that there is room
-            // enough on the stack to push the LHS value.
-            if (yyRuleInfoNRhs[yyruleno] == 0) {
-                yyTrackMaxStackDepth(yypParser, 1);
-                if (@intFromPtr(yypParser.tos) >= @intFromPtr(yypParser.stack_end)) {
-                    yyGrowStack(yypParser) catch {
-                        if (comptime YY_HAS_TOKEN_DESTRUCTOR) {
-                            yyminorunion = .{ .🍋TOKEN_FIELD = yyminor };
-                            yy_destructor(yypParser, yymajor, &yyminorunion);
-                        }
-                        try yyStackOverflow(yypParser);
-                        break :resolve;
-                    };
-                }
-            }
-            yyact = try yy_reduce(yypParser, yyruleno, yymajor, yyminor);
-        } else if (yyact <= YY_MAX_SHIFTREDUCE) {
-            try yy_shift(yypParser, yyact, yymajor, yyminor);
+        if (yyact <= YY_MAX_SHIFTREDUCE) {
+            yyact = try yy_shift(yypParser, yyact, yymajor, yyminor);
             if (comptime !YYNOERRORRECOVERY) {
                 yypParser.errcnt -= 1;
             }
-            break :resolve;
-        } else if (yyact == YY_ACCEPT_ACTION) {
-            yypParser.tos -= 1;
-            try yy_accept(yypParser);
-            return;
-        } else {
-            yy_assert( yyact == YY_ERROR_ACTION );
+            // A plain shift needs another token. SHIFTREDUCE already
+            // identifies the next rule, so run it before returning.
+            if (yyact < YY_MIN_REDUCE) break :resolve;
+            yymajor = YYNOCODE;
+            yyminor = undefined;
+        } else if (yyact == YY_ERROR_ACTION) {
             yyminorunion = .{.🍋TOKEN_FIELD = yyminor};
             if (comptime !NDEBUG) {
                 🍋TRACE_SYNTAX_ERROR
@@ -912,14 +890,14 @@ fn yyParse(
                             yypParser.errcnt = -1;
                         }
                         yymajor = YYNOCODE;
-                    } else if (yymx != @This().YYERRORSYMBOL) {
-                        try yy_shift(yypParser, yyact, @This().YYERRORSYMBOL, yyminor);
+                    } else {
+                        // Shifting the error symbol keeps the real lookahead.
+                        yyact = try yy_shift(yypParser, yyact, @This().YYERRORSYMBOL, yyminor);
                     }
                 }
                 yypParser.errcnt = 3;
                 yyerrorhit = true;
                 if (yymajor == YYNOCODE) break;
-                yyact = yypParser.tos[0].stateno;
             } else if (comptime YYNOERRORRECOVERY) {
                 // If the YYNOERRORRECOVERY macro is defined, then do not attempt to
                 // do any kind of error recovery.  Instead, simply invoke the syntax
@@ -957,6 +935,42 @@ fn yyParse(
                 }
                 break :resolve;
             }
+        }
+
+        // A nonterminal goto may itself encode another reduction.
+        while (yyact >= YY_MIN_REDUCE) {
+            const yyruleno = yyact - YY_MIN_REDUCE; // Reduce by this rule
+            yy_assert(yyruleno < yyRuleName.len);
+            if (comptime !NDEBUG) {
+                🍋TRACE_REDUCE
+            }
+            // Check that the stack is large enough to grow by a single entry
+            // if the RHS of the rule is empty.  This ensures that there is room
+            // enough on the stack to push the LHS value.
+            if (yyRuleInfoNRhs[yyruleno] == 0) {
+                yy_assert(yymajor != YYNOCODE);
+                yyTrackMaxStackDepth(yypParser, 1);
+                if (@intFromPtr(yypParser.tos) >= @intFromPtr(yypParser.stack_end)) {
+                    yyGrowStack(yypParser) catch {
+                        if (comptime YY_HAS_TOKEN_DESTRUCTOR) {
+                            yyminorunion = .{ .🍋TOKEN_FIELD = yyminor };
+                            yy_destructor(yypParser, yymajor, &yyminorunion);
+                        }
+                        try yyStackOverflow(yypParser);
+                        break :resolve;
+                    };
+                }
+            }
+            yyact = try yy_reduce(yypParser, yyruleno, yymajor, yyminor);
+        }
+        if (yymajor == YYNOCODE) {
+            yy_assert(yyact <= YY_MAX_SHIFT);
+            break :resolve;
+        }
+        if (yyact == YY_ACCEPT_ACTION) {
+            yypParser.tos -= 1;
+            try yy_accept(yypParser);
+            return;
         }
     }
     if (!NDEBUG) {
